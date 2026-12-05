@@ -2343,7 +2343,7 @@ export const portraitArt = { loaded: false, expressions: portraitImages };
 })();
 
 export function drawNemuPortrait(ctx, x, y, h, expression = 'sleepy', t = 0) {
-  const art = portraitImages[expression] || (portraitArt.loaded && portraitImages.smile);
+  const art = portraitImages[expression] || (portraitArt.loaded && (portraitImages.sleepy || portraitImages.smile));
   if (!art) return drawNemuPortraitVector(ctx, x, y, h, expression, t);
   const { img, faceY } = art;
   // Scale so the face sits where the vector portrait's face would (callers frame the face at ~0.89h).
