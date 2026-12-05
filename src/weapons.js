@@ -12,3 +12,6 @@ export function updatePlayerWeapons(dt, p, game) {
   game.bullets.push(new Bullet(p.x, p.y, Math.cos(a) * p.stats.bulletSpeed, Math.sin(a) * p.stats.bulletSpeed, p.stats.damage));
 }
 export function drawPlayerWeapons() {}
+export function performDash() {}
+export function onKill() {}
+export function onPlayerHurt() {}

@@ -6,9 +6,12 @@ import { FX } from './fx.js';
 import { AudioManager } from './audio.js';
 import { UI } from './ui.js';
 import { dropFromEnemy } from './pickups.js';
+import { onKill } from './weapons.js';
 import { rollUpgrades, applyUpgrade } from './upgrades.js';
 
-export const BOSS_TIME = 300; // seconds until the boss appears
+export const BOSS_TIME = 300; // world-seconds until the boss appears
+export const MIN_TIME_SCALE = 0.04;
+const COMBO_WINDOW = 2.0; // world-seconds
 
 export class Game {
   constructor(canvas) {
@@ -22,6 +25,7 @@ export class Game {
     this.camera = { x: 0, y: 0 };
     this.mouseWorld = { x: 0, y: 0 };
     this.realTime = 0;
+    this.timeScale = 1;
     this.resetWorld();
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -45,7 +49,12 @@ export class Game {
     this.enemyBullets = [];
     this.pickups = [];
     this.director = new WaveDirector();
-    this.stats = { kills: 0, level: 1, xp: 0, xpNext: this.xpForLevel(1), bossSpawned: false, bossDefeated: false };
+    this.stats = { kills: 0, level: 1, xp: 0, xpNext: this.xpForLevel(1), bossSpawned: false, bossDefeated: false, maxCombo: 0 };
+    this.combo = { count: 0, timer: 0, mult: 1 };
+    this.timeScale = 1;
+    this._slowMo = { t: 0, scale: 1 };
+    this._hitStop = 0;
+    this.victoryTimer = 0;
     this.pendingUpgrades = [];
     this.upgradeLevels = {};
     this.levelUpQueue = 0;
@@ -66,9 +75,14 @@ export class Game {
   screenToWorld(x, y) { return { x: x + this.camera.x - this.width / 2, y: y + this.camera.y - this.height / 2 }; }
 
   // ---- events -------------------------------------------------------------
+  slowMo(duration, scale) {
+    if (duration >= this._slowMo.t || scale < this._slowMo.scale) this._slowMo = { t: duration, scale };
+  }
+  hitStop(duration) { this._hitStop = Math.max(this._hitStop, duration); }
+
   addXp(amount) {
     const s = this.stats;
-    s.xp += amount;
+    s.xp += amount * this.combo.mult;
     while (s.xp >= s.xpNext) {
       s.xp -= s.xpNext;
       s.level++;
@@ -98,9 +112,27 @@ export class Game {
     if (this.levelUpQueue > 0) this.openLevelUp();
   }
 
-  onEnemyKilled(enemy) {
+  onEnemyKilled(enemy, source = 'dash') {
     this.stats.kills++;
+    const c = this.combo;
+    c.count++;
+    c.timer = COMBO_WINDOW;
+    c.mult = 1 + Math.min(2, Math.floor(c.count / 10) * 0.1);
+    if (c.count > this.stats.maxCombo) this.stats.maxCombo = c.count;
+    if (c.count > 0 && c.count % 25 === 0) {
+      // big combo moment: slow-mo + shatter
+      this.slowMo(0.9, 0.15);
+      this.fx.shatter(this.player.x, this.player.y, Math.min(3, c.count / 25));
+      this.audio.play('combo');
+    }
     dropFromEnemy(enemy, this);
+    onKill(enemy, this, source);
+  }
+
+  endCombo() {
+    const c = this.combo;
+    if (c.count >= 10) this.fx.floatText(this.player.x, this.player.y - 30, `${c.count} COMBO`, '#ffe9a8', 22);
+    c.count = 0; c.mult = 1; c.timer = 0;
   }
 
   onPlayerDeath() {
@@ -156,24 +188,38 @@ export class Game {
         if (this.endTimer > 0.8 && (input.wasPressed('Enter', 'Space') || m.clicked)) { this.endTimer = 0; this.start(); }
         break;
     }
-    this.fx.update(this.state === 'playing' ? dt : dt * 0.25);
+    const fxScale = this.state === 'playing' ? Math.max(this.timeScale, 0.08) : 0.25;
+    this.fx.update(dt * fxScale, dt);
     this.ui.update(dt);
   }
 
   updatePlaying(dt) {
-    this.time += dt;
     const p = this.player;
-    p.update(dt, this);
+    p.update(dt, this); // real dt; player reads this.timeScale for world-time things
+
+    // ---- time control: time flows only while the player moves ----
+    let target = Math.max(MIN_TIME_SCALE, Math.min(1, p.activity ?? 1));
+    if (this._slowMo.t > 0) { this._slowMo.t -= dt; target = Math.min(target, this._slowMo.scale); }
+    // ease toward target (fast speed-up, slightly softer slow-down)
+    const k = target > this.timeScale ? 18 : 10;
+    this.timeScale += (target - this.timeScale) * Math.min(1, dt * k);
+    if (this._hitStop > 0) { this._hitStop -= dt; this.timeScale = 0; }
+    this.audio.setTimeScale?.(this.timeScale);
+    const wdt = dt * this.timeScale;
+    this.worldDt = wdt;
+    this.time += wdt;
+
+    if (this.combo.count > 0) { this.combo.timer -= wdt; if (this.combo.timer <= 0) this.endCombo(); }
 
     // camera follows player smoothly
     this.camera.x += (p.x - this.camera.x) * Math.min(1, dt * 8);
     this.camera.y += (p.y - this.camera.y) * Math.min(1, dt * 8);
 
-    this.director.update(dt, this);
-    for (const e of this.enemies) e.update(dt, this);
-    for (const b of this.bullets) b.update(dt, this);
-    for (const b of this.enemyBullets) b.update(dt, this);
-    for (const k of this.pickups) k.update(dt, this);
+    this.director.update(wdt, this);
+    for (const e of this.enemies) e.update(wdt, this);
+    for (const b of this.bullets) b.update(wdt, this);
+    for (const b of this.enemyBullets) b.update(wdt, this);
+    for (const k of this.pickups) k.update(wdt, this);
 
     this.resolveCollisions();
     this.cullFar();
@@ -181,7 +227,7 @@ export class Game {
     compact(this.enemies); compact(this.bullets); compact(this.enemyBullets); compact(this.pickups);
 
     if (this.stats.bossDefeated && this.state === 'playing') {
-      this.victoryTimer -= dt;
+      this.victoryTimer -= dt; // real time
       if (this.victoryTimer <= 0) {
         this.state = 'victory';
         this.endTimer = 0;
@@ -217,7 +263,7 @@ export class Game {
           const rr = b.r + e.r;
           if (dist2(b.x, b.y, e.x, e.y) < rr * rr) {
             b.hitSet?.add(e);
-            e.takeDamage(b.damage, this, { x: b.x, y: b.y, crit: b.crit, vx: b.vx, vy: b.vy });
+            e.takeDamage(b.damage, this, { x: b.x, y: b.y, crit: b.crit, vx: b.vx, vy: b.vy, source: b.source || 'shard' });
             if (b.pierce > 0) b.pierce--; else { b.dead = true; break outer; }
           }
         }
@@ -228,6 +274,7 @@ export class Game {
       if (e.dead) continue;
       const rr = e.r + p.r;
       if (dist2(e.x, e.y, p.x, p.y) < rr * rr) p.hurt(e.contactDamage, this, e);
+      if (this.state !== 'playing') return;
     }
     for (const b of this.enemyBullets) {
       if (b.dead) continue;

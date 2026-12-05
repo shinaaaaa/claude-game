@@ -46,6 +46,7 @@ while (Date.now() - t0 < seconds * 1000) {
     return { state: g.state, sx: s.x, sy: s.y };
   });
   await page.mouse.move(st.sx, st.sy);
+  if (st.state === "playing" && k % 2 === 0) await page.mouse.click(st.sx, st.sy); // dash-slash
   await page.keyboard.down(keys[k % 4]);
   await page.waitForTimeout(400);
   await page.keyboard.up(keys[k % 4]);

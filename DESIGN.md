@@ -1,171 +1,166 @@
-# Lumen Drift（ルーメン・ドリフト）— 設計書
+# 灯刃 -TOMOSHIBA-  設計書
 
-## コンセプト
-闇に包まれた世界で、プレイヤーは「灯火の精霊」。
-**自分の光の半径 = HP**。被弾すると光が縮み、視界も狭まる。光が消えたらゲームオーバー。
-敵（影の魔物）は光の中でしか姿が見えない（光の外では目だけがぼんやり光る）。
-敵を倒して落ちる「光の欠片」を集めてレベルアップし、3択のアップグレードで強化していく。
-**5分間生き延びると「闇の王」（ボス）が出現**。ボスを倒せば勝利。
+## コンセプト（プレイヤーの「癖」= 時間が止まる剣戦 × 光の精霊の無双＋壊れビルド）
+- 闇の世界。プレイヤーは灯火の精霊。**光の半径 = HP**。被弾で光が縮み視界も狭まる。光が消えたら終わり。
+- **時間は自分が動いている間だけ流れる。** 静止中はほぼ停止（timeScale 0.04）。歩くと流れ、ダッシュ中は等速。
+  → 止まった世界で敵配置を読み、「どこを斬り抜けるか」を詰将棋的に考えるのが核。
+- **斬り抜け（ダッシュ斬り）**: クリック（または Space）でマウス方向へ一瞬で突進し、経路上の敵すべてを斬る。チャージ制（初期3、時間経過で回復）。
+- **連鎖**: 斬った/倒した敵から光の破片が飛ぶ、倒すと爆ぜる、爆発で回復…などアップグレードが互いに連鎖し、ビルド次第で画面全体が一太刀で消し飛ぶ「壊れ」を目指す。
+- **コンボ**: 撃破が途切れないとコンボ倍率（ダメージ/XP）。大コンボを決めると**スローモーション + 画面が光の粒になって散る**演出。
+- 敵（影の魔物）は光の中でしか見えない。光の外では目だけ光る。
+- 世界時間 5 分で「闇の王」出現。倒せば勝利。
 
 ## 操作
-- WASD / 矢印キー: 移動
-- マウス: 照準（自動射撃。左クリック不要）
-- Space / Shift: ダッシュ（短時間無敵）
-- 1/2/3 またはクリック: レベルアップ時の選択
-- P / Esc: ポーズ
-- Enter / クリック: タイトルからスタート、ゲームオーバーからリトライ
+- WASD / 矢印: 移動（時間が流れる）
+- マウス: 照準。**左クリック / Space: 斬り抜け**（マウス位置へ。最大距離あり）
+- 1/2/3 またはクリック: レベルアップ選択
+- P / Esc: ポーズ、M: ミュート
+- Enter / クリック: スタート、リトライ
 
 ## 技術
-- 依存なしの素の JavaScript（ES Modules）+ Canvas 2D。ビルド不要。
-- `index.html` をローカルサーバで開くだけで動く（`npx serve` / `python3 -m http.server`）。
-- 座標: ワールド座標（無限平面、カメラがプレイヤーを追従）。画面座標は CSS ピクセル。
-- 時間: `dt` は秒（最大 0.05 にクランプ）。
+- 依存なしの素の JavaScript（ES Modules）+ Canvas 2D。ビルド不要。`python3 -m http.server` 等で `index.html` を開く。
+- ワールド座標（無限平面）、カメラ追従。画面座標は CSS px。
+- **dt（実時間）と wdt（世界時間 = dt × game.timeScale）を区別すること。**
+  - プレイヤーの移動・ダッシュ移動は実時間 dt。
+  - 敵・弾・スポーン・クールダウン・ゲーム経過時間・コンボタイマーは世界時間 wdt。
+- テスト/デバッグ用に `window.__game`。
 
 ## モジュールと担当
 | ファイル | 担当 | 内容 |
 |---|---|---|
-| `src/main.js`, `src/game.js`, `src/input.js`, `src/util.js` | リード | ループ、状態遷移、衝突判定、カメラ |
-| `src/player.js`, `src/enemies.js`, `src/weapons.js` | 戦闘エージェント | プレイヤー、敵、ウェーブ、ボス、弾 |
+| `src/main.js`, `src/game.js`, `src/input.js`, `src/util.js` | リード | ループ、状態遷移、時間制御、衝突判定、カメラ |
+| `src/player.js`, `src/weapons.js`, `src/enemies.js` | 戦闘エージェント | プレイヤー、斬り抜け、連鎖効果、敵、ウェーブ、ボス |
 | `src/upgrades.js`, `src/pickups.js`, `src/ui.js` | 進行/UIエージェント | アップグレード、経験値、HUD、各画面 |
-| `src/fx.js`, `src/audio.js` | 演出エージェント | パーティクル、画面揺れ、光/闇の描画、効果音・BGM（WebAudio合成） |
+| `src/fx.js`, `src/audio.js` | 演出エージェント | パーティクル、画面揺れ、光/闇、スロー演出、効果音・BGM |
 
-**自分の担当ファイル以外は編集しないこと。** 契約（下記インターフェース）を変えたい場合はリードに報告。
+**自分の担当ファイル以外は編集しない。** 契約を変えたいときはリードに報告。
 
 ## インターフェース契約
 
-### `game`（`src/game.js` の `Game` インスタンス）
+### `game`（`src/game.js`）
 ```
-game.canvas, game.ctx, game.width, game.height   // 画面サイズ（CSS px）
-game.state      // 'title' | 'playing' | 'levelup' | 'paused' | 'gameover' | 'victory'
-game.time       // プレイ経過秒（playing 中のみ進む）
-game.player     // Player
-game.enemies    // Enemy[]
-game.bullets    // Bullet[]（プレイヤー弾）
-game.enemyBullets // EnemyBullet[]
-game.pickups    // Pickup[]
-game.camera     // {x, y} 画面中央に映るワールド座標
-game.fx         // FX
-game.audio      // AudioManager
-game.ui         // UI
-game.director   // WaveDirector
-game.stats      // {kills, level, xp, xpNext, bossSpawned, bossDefeated}
-game.pendingUpgrades // levelup 状態で提示中の Upgrade[]
-game.input      // input（src/input.js）
-game.mouseWorld // {x, y} マウスのワールド座標
-game.worldToScreen(x, y) -> {x, y}
-game.screenToWorld(x, y) -> {x, y}
-game.addXp(amount)          // XP加算。閾値を超えたらレベルアップ状態へ
-game.chooseUpgrade(index)   // levelup 中に選択を確定
-game.onEnemyKilled(enemy)   // 敵死亡時に enemies.js から呼ぶ（ドロップ・統計・演出）
-game.onPlayerDeath()        // player.js から呼ぶ
-game.onBossDefeated()       // enemies.js から呼ぶ
-game.start()                // 新規ゲーム開始
+game.width, game.height, game.ctx, game.canvas
+game.state        // 'title'|'playing'|'levelup'|'paused'|'gameover'|'victory'
+game.time         // 世界経過秒
+game.timeScale    // 現在の時間倍率（0.04〜1）。player.activity と slowMo/hitStop から game.js が算出
+game.realTime     // 実時間累計
+game.player, game.enemies, game.bullets (プレイヤー側の光弾), game.enemyBullets, game.pickups
+game.camera {x,y}, game.mouseWorld {x,y}
+game.fx, game.audio, game.ui, game.director, game.input
+game.stats        // {kills, level, xp, xpNext, bossSpawned, bossDefeated, maxCombo}
+game.combo        // {count, timer, mult}  timer は世界時間で減る（静止中は保持される）
+game.pendingUpgrades, game.upgradeLevels {id: level}
+game.worldToScreen(x,y), game.screenToWorld(x,y)
+game.addXp(amount)                 // コンボ倍率は呼ぶ側では掛けない（game が掛ける）
+game.chooseUpgrade(i)
+game.onEnemyKilled(enemy, source)  // enemies.js が呼ぶ。source: 'dash'|'shard'|'explosion'|'orbit'|...  → ドロップ/統計/コンボ/weapons.onKill
+game.onPlayerDeath(), game.onBossDefeated()
+game.slowMo(duration, scale)       // 実時間 duration 秒、timeScale に scale を上限として掛ける
+game.hitStop(duration)             // 実時間 duration 秒、世界を完全停止
+game.start()
 ```
-衝突判定（プレイヤー弾×敵、敵×プレイヤー、敵弾×プレイヤー、ピックアップ取得）は **game.js** が行う。
-各エンティティは `x, y, r, dead` を持つこと。
+衝突判定（光弾×敵、敵×プレイヤー、敵弾×プレイヤー、ピックアップ）は game.js。各エンティティは `x, y, r, dead`。
+**斬り抜けの判定は weapons.js**（線分×円）。
 
 ### `src/player.js`
 ```
 export class Player {
-  constructor(x, y)
-  x, y, r, vx, vy
-  light, maxLight        // HP。light が光の半径の基準（px）になる。初期 maxLight=100
-  invuln                 // 残り無敵秒
+  x, y, r, vx, vy, facing
+  light, maxLight            // HP（初期 100）
+  invuln                     // 無敵残り（実時間）
+  activity                   // 0..1 このフレームの「動いている度合い」。game が timeScale 算出に使う。ダッシュ中は 1
+  dashing                    // 斬り抜け中か
+  dashCharges, maxDashCharges, dashRecharge // チャージ（世界時間で回復）
   stats: {
-    moveSpeed, damage, fireRate /*発/秒*/, bulletSpeed, bulletCount, spread /*rad*/,
-    pierce, bulletSize, magnet /*吸引半径px*/, regen /*light/秒*/, dashCooldown,
-    lightRadiusMul, critChance, orbitals /*周回する光球の数*/, novaLevel /*周期爆発*/
+    moveSpeed, dashDamage, dashRange, dashChargeTime, maxDashCharges, dashWidth,
+    lightRadiusMul, regen, magnet, critChance, critMult,
+    // 連鎖系（weapons.js が参照、upgrades.js が加算）:
+    shardsOnHit, shardsOnKill, shardDamage, shardPierce, shardHoming,
+    explodeOnKill /*0=なし, n=半径/ダメージ段階*/, healOnKill, healOnExplode,
+    orbitals, afterimage /*斬り抜けの軌跡が残ってダメージ*/, chainLightning, comboDamage
   }
-  update(dt, game)       // 移動・ダッシュ・武器更新（weapons.js の updatePlayerWeapons を呼ぶ）
-  draw(ctx, game)        // ワールド座標で描画（ctx は既にカメラ変換済み）
-  hurt(amount, game)     // 無敵でなければ light を減らす。0 以下で game.onPlayerDeath()
+  update(dt, game)   // dt は実時間。移動・斬り抜け入力・チャージ回復(dt*game.timeScale)・weapons.updatePlayerWeapons を呼ぶ
+  draw(ctx, game)
+  hurt(amount, game, source)  // 斬り抜け中/無敵中は無効。weapons.onPlayerHurt を呼ぶ
   heal(amount)
-  get lightRadius()      // 実際の光の半径 px（light * lightRadiusMul ベース, 最低値あり）
+  get lightRadius()
 }
-```
-
-### `src/enemies.js`
-```
-export class Enemy { x, y, r, hp, maxHp, dead, xpValue, contactDamage, isBoss,
-  update(dt, game), draw(ctx, game), takeDamage(amount, game, {x,y,crit}) }
-export function createEnemy(type, x, y, game) -> Enemy
-export class WaveDirector { constructor(); update(dt, game) }  // 時間経過で敵をスポーン。300秒でボス
 ```
 
 ### `src/weapons.js`
 ```
-export class Bullet { x, y, vx, vy, r, damage, pierce, dead, crit, hitSet:Set, update(dt, game), draw(ctx, game) }
-export class EnemyBullet { x, y, vx, vy, r, damage, dead, update(dt, game), draw(ctx, game) }
-export function updatePlayerWeapons(dt, player, game)  // 自動射撃・オービタル・ノヴァ
-export function drawPlayerWeapons(ctx, player, game)   // オービタル等の描画
+export class Bullet { x,y,vx,vy,r,damage,pierce,dead,crit,hitSet,homing, update(wdt, game), draw(ctx, game) }  // 光の破片
+export class EnemyBullet { x,y,vx,vy,r,damage,dead, update(wdt, game), draw(ctx, game) }
+export function performDash(player, game, tx, ty)  // 斬り抜け実行（経路判定・ダメージ・演出）
+export function updatePlayerWeapons(dt, player, game)  // オービタル、残像など（dt 実時間, game.timeScale 参照可）
+export function drawPlayerWeapons(ctx, player, game)
+export function onKill(enemy, game, source)   // 連鎖トリガ（破片、爆発、回復など）
+export function onPlayerHurt(game)
 ```
-オービタル/ノヴァのように弾ではないダメージは weapons.js 内で `enemy.takeDamage` を直接呼んでよい。
+連鎖の無限ループ防止：爆発→撃破→爆発 は可（壊れ要素）だが、1 フレームの爆発数に上限を設けて処理落ちを防ぐ。
+
+### `src/enemies.js`
+```
+export class Enemy { x,y,r,hp,maxHp,dead,xpValue,contactDamage,isBoss,type,
+  update(wdt, game), draw(ctx, game), takeDamage(amount, game, {x,y,crit,source}) }
+export function createEnemy(type, x, y, game)
+export class WaveDirector { update(wdt, game) }  // 世界時間でスポーン、300 秒でボス
+```
+敵は「止まった世界で読める」ように予備動作（テレグラフ）を明確に。突進前の溜め、弾を撃つ前の光る予告線など。
 
 ### `src/pickups.js`
 ```
-export class Pickup { x, y, r, value, kind /*'xp'|'heal'*/, dead, update(dt, game), draw(ctx, game), collect(game) }
-export function dropFromEnemy(enemy, game)   // onEnemyKilled から呼ばれ game.pickups に追加
+export class Pickup { x,y,r,value,kind /*'xp'|'heal'*/,dead, update(wdt, game), draw(ctx, game), collect(game) }
+export function dropFromEnemy(enemy, game)
 ```
 
 ### `src/upgrades.js`
 ```
-export const UPGRADES   // {id, name, desc, maxLevel, color, apply(player, game, level)}[]
-export function rollUpgrades(game, n = 3) -> Upgrade[]
-export function applyUpgrade(game, upgrade)   // レベル管理含む
+export const UPGRADES   // {id, name, desc(level)?, maxLevel, color, tags[], rarity, apply(player, game, level)}
+export function rollUpgrades(game, n = 3)
+export function applyUpgrade(game, upgrade)
 ```
 
 ### `src/ui.js`
 ```
-export class UI {
-  constructor(game)
-  update(dt)
-  drawHUD(ctx)        // 画面座標。光ゲージ、XPバー、レベル、時間、キル数、ボスHP
-  drawTitle(ctx)
-  drawLevelUp(ctx)    // game.pendingUpgrades を 3 枚のカードで表示
-  drawPause(ctx)
-  drawGameOver(ctx)
-  drawVictory(ctx)
-  handleClick(sx, sy) // 画面座標。levelup 中なら該当カードで game.chooseUpgrade(i)
-}
+export class UI { constructor(game); update(dt); drawHUD(ctx); drawTitle(ctx); drawLevelUp(ctx);
+  drawPause(ctx); drawGameOver(ctx); drawVictory(ctx); handleClick(sx, sy) }
 ```
+HUD: 光ゲージ、斬り抜けチャージ、XPバー、レベル、世界時間/5:00、キル、コンボ、時間停止中表示、ボスHP。
 
 ### `src/fx.js`
 ```
 export class FX {
-  update(dt)
+  update(wdt, dt)
   burst(x, y, color, count = 12, speed = 200, life = 0.5)
+  slashTrail(x1, y1, x2, y2, width, color)   // 斬り抜けの軌跡
   floatText(x, y, text, color = '#fff', size = 14)
-  shake(amount)
-  flash(color = '#fff', alpha = 0.4)    // 画面フラッシュ
+  shake(amount); flash(color = '#fff', alpha = 0.4)
+  shatter(x, y, intensity)                    // 大コンボ時「光の粒になって散る」演出
   getShakeOffset() -> {x, y}
-  drawWorld(ctx)                         // ワールド座標（パーティクル、浮遊テキスト）
-  drawBackground(ctx, game)              // ワールド座標。地面（暗いタイル、模様など）
-  drawLighting(ctx, game)                // 画面座標。闇のオーバーレイ（プレイヤー光源で穴を開ける）+ 光外の敵の目
-  drawScreen(ctx, game)                  // 画面座標。フラッシュ、ビネット
+  drawBackground(ctx, game)   // ワールド座標
+  drawWorld(ctx)              // ワールド座標
+  drawLighting(ctx, game)     // 画面座標：闇オーバーレイ＋光外の敵の目
+  drawScreen(ctx, game)       // 画面座標：フラッシュ、ビネット、時間停止中のモノクロ風ティント
 }
 ```
 
 ### `src/audio.js`
 ```
-export class AudioManager {
-  init()           // 最初のユーザー操作で呼ばれる（AudioContext 作成）
-  play(name)       // 'shoot'|'hit'|'enemyDie'|'pickup'|'levelup'|'hurt'|'dash'|'bossSpawn'|'bossDie'|'victory'|'gameover'|'select'|'nova'
-  startMusic(); stopMusic(); setMuted(bool); toggleMute()
-}
+export class AudioManager { init(); play(name); startMusic(); stopMusic(); setMuted(b); toggleMute(); setTimeScale(s) }
+// name: 'slash'|'hit'|'enemyDie'|'shard'|'explode'|'pickup'|'levelup'|'hurt'|'combo'|'bossSpawn'|'bossDie'|'victory'|'gameover'|'select'|'noCharge'
+// setTimeScale: 時間停止中は BGM をローパス/ピッチダウンして「止まった」感を出す
 ```
-音声ファイルは使わず WebAudio で合成。`shoot` など高頻度音は内部で間引くこと。
 
 ## 描画順（game.js）
-1. 画面クリア
-2. カメラ変換（+ 画面揺れ） → `fx.drawBackground` → pickups → enemies → enemyBullets → bullets → player（+drawPlayerWeapons）→ `fx.drawWorld`
-3. 変換解除 → `fx.drawLighting` → `fx.drawScreen` → `ui.drawHUD` → 状態別画面（title/levelup/pause/gameover/victory）
+クリア → カメラ変換(+揺れ) → fx.drawBackground → pickups → enemies → enemyBullets → bullets → player(+drawPlayerWeapons) → fx.drawWorld → 解除 → fx.drawLighting → fx.drawScreen → ui.drawHUD → 状態別画面
 
 ## バランス目安
-- プレイヤー速度 220px/s、初期発射 3発/秒、ダメージ 10
-- 序盤の雑魚 HP 15〜30、5分後のボス HP 4000 前後
-- レベル n の必要XP: `5 + n * 4 + n^1.5`
-- 敵数は時間とともに増加（最大同時 ~250）
+- 移動 230px/s、斬り抜け距離 260px、ダメージ 30、チャージ 3、回復 1.2 秒/個（世界時間）
+- 雑魚 HP 20〜60、ボス HP 6000 前後
+- 必要XP: `5 + n*4 + n^1.5`
+- 敵数は時間で増加（最大同時 ~300）
+- 最小 timeScale 0.04（完全停止ではない＝静止し続けると少しずつ迫られる）
 
 ## テスト
-`tests/smoke.mjs`: Playwright で index.html を開き、コンソールエラーが無いこと・自動操作で数十秒プレイできることを確認。
-`window.__game` から Game インスタンスにアクセス可能（テスト/デバッグ用）。
+`node tests/smoke.mjs [秒] [スクショパス]` — Playwright で自動プレイ、コンソールエラー無しを確認。

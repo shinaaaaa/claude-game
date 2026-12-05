@@ -11,7 +11,7 @@ export class Player {
   update(dt, game) {
     const a = game.input.axis();
     this.x += a.x * this.stats.moveSpeed * dt; this.y += a.y * this.stats.moveSpeed * dt;
-    this.invuln = Math.max(0, this.invuln - dt);
+    this.invuln = Math.max(0, this.invuln - dt); this.activity = Math.hypot(a.x, a.y) > 0 ? 1 : 0;
     updatePlayerWeapons(dt, this, game);
   }
   draw(ctx, game) { ctx.fillStyle = '#ffe9a8'; ctx.beginPath(); ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2); ctx.fill(); drawPlayerWeapons(ctx, this, game); }
