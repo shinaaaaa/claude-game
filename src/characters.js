@@ -1825,7 +1825,7 @@ function portraitFx2(ctx, t, ex, expression) {
 // (x,y)=体の中心。ローカル座標: アホ毛 ~-27、頭頂 ~-24、足 ~+21（約 48）。2.7 頭身の今風ちびキャラ。
 // ※ ちびキャラにはお色気要素を入れない（可愛さのみ）。
 let _off = null;
-export function drawNemu(ctx, x, y, o = {}) {
+export function drawNemuVector(ctx, x, y, o = {}) {
   const alpha = o.alpha ?? 1;
   if (alpha <= 0) return;
   if (alpha < 0.995 && typeof document !== 'undefined') {
@@ -1841,7 +1841,7 @@ export function drawNemu(ctx, x, y, o = {}) {
     oc.setTransform(1, 0, 0, 1, 0, 0);
     oc.clearRect(0, 0, W, W);
     oc.setTransform(k, 0, 0, k, 0, 0);
-    drawNemu(oc, half, half + 2 * sc, { ...o, alpha: 1 });
+    drawNemuVector(oc, half, half + 2 * sc, { ...o, alpha: 1 });
     ctx.save();
     ctx.globalAlpha *= alpha;
     ctx.drawImage(_off, 0, 0, W, W, x - half, y - half - 2 * sc, half * 2, half * 2);
@@ -2309,10 +2309,12 @@ export function sayLine(game, key) {
 // Illustrated portraits (optional). If assets/nemu/manifest.json exists (made by
 // colab/nemu_portraits.ipynb), those PNGs are used for drawNemuPortrait; any
 // missing expression falls back to the vector drawing above.
-// manifest: { expressions: { smile: { file, w, h, faceY? }, ... } }
+// manifest: { expressions: { smile: { file, w, h, faceY? }, ... },
+//             sprites: { idle|run|dash|hurt: { file, footY?, scale? } } }  (in-game chibi)
 //   faceY (optional) = face centre height from the feet as a fraction of h.
 const VECTOR_FACE_Y = 0.89;
 const portraitImages = {};
+const spriteImages = {};
 export const portraitArt = { loaded: false, expressions: portraitImages };
 (async () => {
   try {
@@ -2324,6 +2326,11 @@ export const portraitArt = { loaded: false, expressions: portraitImages };
     for (const [name, e] of Object.entries(man.expressions || {})) {
       const img = new Image();
       img.onload = () => { portraitImages[name] = { img, faceY: e.faceY ?? VECTOR_FACE_Y }; portraitArt.loaded = true; };
+      img.src = new URL(e.file, base).href;
+    }
+    for (const [name, e] of Object.entries(man.sprites || {})) {
+      const img = new Image();
+      img.onload = () => { spriteImages[name] = { img, footY: e.footY ?? 0.98, scale: e.scale ?? 1 }; };
       img.src = new URL(e.file, base).href;
     }
   } catch { /* no illustrated art: keep the vector portrait */ }
@@ -2342,5 +2349,36 @@ export function drawNemuPortrait(ctx, x, y, h, expression = 'sleepy', t = 0) {
   ctx.translate(x + sway, y);
   ctx.scale(1, breathe);
   ctx.drawImage(img, -dw / 2, -dh, dw, dh);
+  ctx.restore();
+}
+
+
+// In-game chibi. Uses sprite images (idle/run/dash/hurt) when present, else the vector chibi.
+// The sprite is drawn ~58px tall (x scale), feet at y + 21 like the vector chibi, with procedural motion.
+export function drawNemu(ctx, x, y, o = {}) {
+  const state = o.state || 'idle';
+  const art = spriteImages[state] || spriteImages.idle;
+  if (!art) return drawNemuVector(ctx, x, y, o);
+  const { img, footY, scale: sScale } = art;
+  const t = o.t || 0, sc = (o.scale || 1) * sScale;
+  const H = 58 * sc, Wd = H * (img.naturalWidth / img.naturalHeight);
+  let bob = 0, sx = 1, sy = 1, rot = 0, shake = 0;
+  if (state === 'idle') { sy = 1 + Math.sin(t * 2.2) * 0.02; sx = 2 - sy; }
+  else if (state === 'run') { bob = -Math.abs(Math.sin(t * 12)) * 3 * sc; rot = Math.sin(t * 12) * 0.05; }
+  else if (state === 'dash') { sx = 1.12; sy = 0.92; }
+  else if (state === 'hurt') { shake = Math.sin(t * 60) * 1.5 * sc; }
+  const facing = o.facing || 1;
+  ctx.save();
+  if (o.alpha != null && o.alpha < 1) ctx.globalAlpha *= o.alpha;
+  ctx.translate(x + shake, y + 21 * sc + bob);
+  if (o.awake) {
+    const g = ctx.createRadialGradient(0, -H * 0.5, 2, 0, -H * 0.5, H * 0.7);
+    g.addColorStop(0, 'rgba(255,246,216,0.45)'); g.addColorStop(1, 'rgba(255,246,216,0)');
+    ctx.fillStyle = g; ctx.fillRect(-H, -H * 1.2, H * 2, H * 1.4);
+  }
+  ctx.rotate(rot);
+  ctx.scale(facing * sx, sy);
+  if (o.lowLight) ctx.filter = 'saturate(0.7) brightness(0.9)';
+  ctx.drawImage(img, -Wd / 2, -H * footY, Wd, H);
   ctx.restore();
 }
