@@ -371,8 +371,8 @@ export class UI {
     bg.addColorStop(0, '#fbf3ff'); bg.addColorStop(1, '#d6c6f5');
     ctx.fillStyle = bg; ctx.fill();
     ctx.clip();
-    const h = R * 6.2;
-    try { drawNemuPortrait(ctx, cx, cy + h * 0.76, h, expr, this.t); } catch { /* 立ち絵が未実装でも落とさない */ }
+    const h = R * 11;
+    try { drawNemuPortrait(ctx, cx, cy + h * 0.90, h, expr, this.t); } catch { /* 立ち絵が未実装でも落とさない */ }
     ctx.restore();
     ctx.save();
     ctx.lineWidth = 3; ctx.strokeStyle = '#ffffff';
@@ -466,7 +466,7 @@ export class UI {
     }
     // ネム立ち絵（'awake'）
     const ph = bh0 * 4.26;
-    try { drawNemuPortrait(ctx, W * (port ? 0.7 : 0.74) + slide, cy + ph * 0.82, ph, c.expr, this.t); } catch { /* noop */ }
+    try { drawNemuPortrait(ctx, W * (port ? 0.7 : 0.74) + slide, cy + ph * 0.87, ph, c.expr, this.t); } catch { /* noop */ }
     ctx.restore();
     // 帯のふち
     ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3;
