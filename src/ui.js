@@ -1,6 +1,7 @@
 // 進行/UI：HUD・各画面・吹き出し・カットイン（すべて画面座標 / Canvas 2D）
 import { drawNemuPortrait, drawMofu, LINES } from './characters.js';
 import { RARITY, getUpgrade } from './upgrades.js';
+import { input } from './input.js';
 
 const FONT = "'Hiragino Maru Gothic ProN', 'M PLUS Rounded 1c', 'Kosugi Maru', 'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', sans-serif";
 const font = (size, w = 700) => `${w} ${Math.round(size)}px ${FONT}`;
@@ -251,6 +252,36 @@ export class UI {
 
   get W() { return this.game.width || 1280; }
   get H() { return this.game.height || 720; }
+  /** 縦長レイアウト */
+  get portrait() { return this.H > this.W; }
+  /** タッチ操作中 */
+  get touch() { return !!input.usingTouch; }
+
+  /** 縦長またはタッチ時に右上へ出すポーズボタンの矩形（出さないときは null） */
+  pauseButtonRect() {
+    if (!(this.portrait || this.touch)) return null;
+    const s = 44;
+    return { x: this.W - 10 - s, y: 22, w: s, h: s };
+  }
+  /** game.js が playing 中のタップで先に判定する。true ならポーズにする */
+  hitPauseButton(sx, sy) {
+    const r = this.pauseButtonRect();
+    if (!r || this.game.state !== 'playing') return false;
+    const pad = 6;
+    return sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad;
+  }
+  drawPauseButton(ctx) {
+    const r = this.pauseButtonRect();
+    if (!r) return;
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    ctx.save();
+    ctx.fillStyle = C.panel; ctx.beginPath(); ctx.arc(cx, cy, r.w / 2, 0, TAU); ctx.fill();
+    ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#efe6ff';
+    rr(ctx, cx - 7, cy - 8, 5, 16, 2.5); ctx.fill();
+    rr(ctx, cx + 2, cy - 8, 5, 16, 2.5); ctx.fill();
+    ctx.restore();
+  }
 
   // ---- 状態 ----------------------------------------------------------------
   update(dt) {
@@ -360,7 +391,7 @@ export class UI {
     const fade = clamp((b.dur - b.t) / 0.35, 0, 1);
     const a = clamp(b.t / 0.2, 0, 1) * fade;
     if (a <= 0) return;
-    const R = 34, fx = 20 + R + 4, fy = H - 26 - R + (1 - tin) * 16 - (1 - fade) * 8;
+    const R = 34, fx = 20 + R + 4, fy = (this.portrait ? 216 : H - 26 - R) + (1 - tin) * 16 - (1 - fade) * 8;
     ctx.save();
     ctx.globalAlpha = a;
     this.drawFace(ctx, fx, fy, R * (0.85 + 0.15 * tin), b.expr);
@@ -412,7 +443,9 @@ export class UI {
     const kout = clamp((t - 0.95) / 0.25, 0, 1);
     const a = (1 - kout) * clamp(t / 0.08, 0, 1);
     const slide = (1 - kin) * W * 0.6 - easeOutCubic(kout) * W * 0.25;
-    const cy = H * 0.42, bh = H * 0.34 * (1 - kout * 0.6), skew = H * 0.12;
+    const port = this.portrait;
+    const bh0 = port ? H * 0.24 : H * 0.34;
+    const cy = H * (port ? 0.4 : 0.42), bh = bh0 * (1 - kout * 0.6), skew = Math.min(W, H) * 0.12;
     ctx.save();
     ctx.globalAlpha = a;
     // 帯
@@ -432,18 +465,18 @@ export class UI {
       ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + 80 + (i % 4) * 30, yy - 10); ctx.stroke();
     }
     // ネム立ち絵（'awake'）
-    const ph = H * 1.45;
-    try { drawNemuPortrait(ctx, W * 0.74 + slide, cy + ph * 0.82, ph, c.expr, this.t); } catch { /* noop */ }
+    const ph = bh0 * 4.26;
+    try { drawNemuPortrait(ctx, W * (port ? 0.7 : 0.74) + slide, cy + ph * 0.82, ph, c.expr, this.t); } catch { /* noop */ }
     ctx.restore();
     // 帯のふち
     ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.moveTo(0, cy - bh / 2 + skew); ctx.lineTo(W, cy - bh / 2 - skew); ctx.moveTo(0, cy + bh / 2 + skew); ctx.lineTo(W, cy + bh / 2 - skew); ctx.stroke();
     // 文字
-    const tx = W * 0.34 - slide * 0.5;
+    const tx = W * (port ? 0.36 : 0.34) - slide * 0.5;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = font(Math.min(68, W * 0.06), 900);
+    ctx.font = font(Math.min(68, W * (port ? 0.095 : 0.06)), 900);
     outlined(ctx, c.text, tx, cy - 8, '#fffaf0', '#9b7fe0', 10);
-    if (c.sub) { ctx.font = font(Math.min(22, W * 0.022), 800); outlined(ctx, c.sub, tx, cy + 44, '#ffffff', 'rgba(120,90,200,0.9)', 6); }
+    if (c.sub) { ctx.font = font(Math.min(22, W * (port ? 0.04 : 0.022)), 800); outlined(ctx, c.sub, tx, cy + 44, '#ffffff', 'rgba(120,90,200,0.9)', 6); }
     for (let i = 0; i < 6; i++) sparkle(ctx, tx - 220 + i * 90 + Math.sin(this.t * 3 + i) * 10, cy - 60 + (i % 2) * 120, 6 + (i % 3) * 3, '#fff6d8', 0.5 + 0.5 * Math.sin(this.t * 8 + i));
     ctx.restore();
     // 入りの瞬間の白いきらめき
@@ -476,6 +509,7 @@ export class UI {
     this.drawBuildIcons(ctx);
     this.drawTimeStop(ctx);
     this.drawBossBanner(ctx);
+    if (g.state === 'playing') this.drawPauseButton(ctx);
     ctx.restore();
 
     if (g.state === 'playing' || g.state === 'paused') this.drawBubble(ctx);
@@ -483,7 +517,7 @@ export class UI {
   }
 
   drawLightPanel(ctx, p) {
-    const x = 14, y = 24, w = 268, h = 76;
+    const x = this.portrait ? 10 : 14, y = this.portrait ? 22 : 24, w = this.portrait ? Math.min(250, this.W * 0.47) : 268, h = 76;
     const max = p.maxLight || 100;
     const ratio = clamp((this.lightShown ?? p.light ?? 0) / max, 0, 1);
     const low = ratio < 0.3;
@@ -561,7 +595,8 @@ export class UI {
 
   drawTopRight(ctx) {
     const g = this.game, W = this.W;
-    const w = 168, h = 62, x = W - 14 - w, y = 24;
+    const pb = this.pauseButtonRect();
+    const w = this.portrait ? 150 : 168, h = 62, x = (pb ? pb.x - 8 : W - 14) - w, y = this.portrait ? 22 : 24;
     ctx.save();
     ctx.fillStyle = C.panel; rr(ctx, x, y, w, h, 22); ctx.fill();
     ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
@@ -590,7 +625,7 @@ export class UI {
     ctx.save();
     ctx.textAlign = 'center';
     if (boss) {
-      const bw = Math.min(560, W * 0.46), bx = W / 2 - bw / 2, by = 46, bh = 16;
+      const bw = this.portrait ? W * 0.72 : Math.min(560, W * 0.46), bx = W / 2 - bw / 2 + (this.portrait ? 12 : 0), by = this.portrait ? 128 : 46, bh = 16;
       const r = clamp(boss.hp / (boss.maxHp || 1), 0, 1);
       ctx.font = font(15, 800);
       outlined(ctx, '夜喰い月', W / 2, by - 8, '#ffe0ea', 'rgba(40,20,60,0.9)', 5);
@@ -609,7 +644,7 @@ export class UI {
       ctx.fillText('夜明けはもうすぐ…', W / 2, by + bh + 22);
     } else {
       const remain = BOSS_TIME - (g.time ?? 0);
-      const w = 200, x = W / 2 - w / 2, y = 22, h = 50;
+      const w = 200, x = W / 2 - w / 2, y = this.portrait ? 106 : 22, h = 50;
       ctx.fillStyle = C.panel; rr(ctx, x, y, w, h, 22); ctx.fill();
       ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
       ctx.font = font(11, 700); ctx.fillStyle = '#d9ccff';
@@ -636,8 +671,8 @@ export class UI {
     if (!c || c.count < 2) return;
     const W = this.W, H = this.H;
     const a = clamp(c.timer / 0.6, 0.25, 1);
-    const x = W - 34, y = H * 0.34;
-    const pop = 1 + this.comboPop * 0.3;
+    const x = W - (this.portrait ? 22 : 34), y = H * (this.portrait ? 0.3 : 0.34);
+    const pop = (this.portrait ? 0.85 : 1) * (1 + this.comboPop * 0.3);
     const heat = clamp(c.count / 100, 0, 1);
     ctx.save();
     ctx.globalAlpha = a;
@@ -666,11 +701,20 @@ export class UI {
     const list = this.buildList();
     if (!list.length) return;
     const W = this.W, H = this.H;
-    const R = 13, gap = 6, perRow = Math.max(4, Math.floor((W * 0.36) / (R * 2 + gap)));
+    const port = this.portrait;
+    const R = port ? 10 : 13, gap = 6, perRow = Math.max(4, Math.floor((W * 0.36) / (R * 2 + gap)));
+    // 縦長：右端の縦一列（コンボの下〜画面 62% まで）。下部の親指エリアは空ける
+    const colTop = H * 0.3 + 92, step = R * 2 + 14, perCol = Math.max(3, Math.floor((H * 0.62 - colTop) / step));
     ctx.save();
     list.forEach(({ u, lv }, i) => {
-      const row = Math.floor(i / perRow), col = i % perRow;
-      const x = W - 20 - R - col * (R * 2 + gap), y = H - 20 - R - row * (R * 2 + gap + 6);
+      let x, y;
+      if (port) {
+        const col = Math.floor(i / perCol), row = i % perCol;
+        x = W - 14 - R - col * (R * 2 + 8); y = colTop + row * step;
+      } else {
+        const row = Math.floor(i / perRow), col = i % perRow;
+        x = W - 20 - R - col * (R * 2 + gap); y = H - 20 - R - row * (R * 2 + gap + 6);
+      }
       const fresh = this.newUp && this.newUp.id === u.id ? 1 - this.newUp.t / 2 : 0;
       drawUpgradeIcon(ctx, u, x, y, R * (1 + fresh * 0.35), this.t, { glow: fresh > 0 });
       if (u.rarity !== 'evolution' && u.maxLevel > 1) {
@@ -705,7 +749,7 @@ export class UI {
     ctx.globalAlpha = a * 0.9;
     ctx.font = font(15, 700);
     const tw = ctx.measureText(text).width + 70;
-    const x = W / 2, y = H - 40;
+    const x = W / 2, y = this.portrait ? H * 0.62 : H - 40;
     ctx.fillStyle = 'rgba(28,22,64,0.5)'; rr(ctx, x - tw / 2, y - 16, tw, 32, 16); ctx.fill();
     ctx.strokeStyle = 'rgba(214,200,255,0.35)'; ctx.lineWidth = 1; ctx.stroke();
     ctx.fillStyle = '#e8dcff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -793,7 +837,8 @@ export class UI {
     const W = this.W, H = this.H, t = this.t;
     this.drawNightSky(ctx);
     // ネム立ち絵
-    const ph = H * 0.85, px = W * 0.73, py = H * 0.98 + Math.sin(t * 1.2) * 4;
+    const port = this.portrait, tch = this.touch || port;
+    const ph = port ? H * 0.64 : H * 0.85, px = port ? W * 0.5 : W * 0.73, py = (port ? H * 0.8 : H * 0.98) + Math.sin(t * 1.2) * 4;
     ctx.save();
     const glow = ctx.createRadialGradient(px, py - ph * 0.55, 10, px, py - ph * 0.55, ph * 0.6);
     glow.addColorStop(0, 'rgba(203,184,240,0.35)'); glow.addColorStop(1, 'rgba(203,184,240,0)');
@@ -803,9 +848,15 @@ export class UI {
     this.drawDust(ctx);
 
     // 題字
-    const cx = Math.min(W * 0.34, W - ph * 0.45 - 260);
-    const big = Math.min(W * 0.075, H * 0.14, 104);
-    const ly = H * 0.3;
+    if (port) {
+      // 下部（説明・ボタン）の読みやすさのため、ふんわり暗く
+      const sh = ctx.createLinearGradient(0, H * 0.55, 0, H);
+      sh.addColorStop(0, 'rgba(11,10,31,0)'); sh.addColorStop(0.35, 'rgba(11,10,31,0.55)'); sh.addColorStop(1, 'rgba(11,10,31,0.7)');
+      ctx.fillStyle = sh; ctx.fillRect(0, H * 0.55, W, H * 0.45);
+    }
+    const cx = port ? W / 2 : Math.min(W * 0.34, W - ph * 0.45 - 260);
+    const big = port ? Math.min(W * 0.15, 104) : Math.min(W * 0.075, H * 0.14, 104);
+    const ly = port ? H * 0.045 + big * 0.75 : H * 0.3;
     ctx.save();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const bob = Math.sin(t * 1.5) * 3;
@@ -831,12 +882,12 @@ export class UI {
     // 操作説明
     const rows = [
       ['star', 'ネムが動いているあいだだけ、時間が流れるよ'],
-      ['feather', 'WASD / 矢印キーで おさんぽ'],
-      ['pillow', 'クリック / Space で ぎゅっと突進'],
+      tch ? ['feather', 'ドラッグで おさんぽ（時間が流れる）'] : ['feather', 'WASD / 矢印キーで おさんぽ'],
+      tch ? ['pillow', 'タップした場所へ ぎゅっと突進'] : ['pillow', 'クリック / Space で ぎゅっと突進'],
       ['sparkle', '星のかけらで ゆめがどんどん強くなる'],
     ];
-    const pw = Math.min(460, W * 0.42), rowH = 30, ph2 = rows.length * rowH + 20;
-    const px2 = cx - pw / 2, py2 = H * 0.5;
+    const pw = port ? Math.min(460, W * 0.9) : Math.min(460, W * 0.42), rowH = 30, ph2 = rows.length * rowH + 20;
+    const px2 = cx - pw / 2, py2 = port ? H * 0.68 : H * 0.5;
     ctx.save();
     ctx.fillStyle = 'rgba(28,22,64,0.5)'; rr(ctx, px2, py2, pw, ph2, 24); ctx.fill();
     ctx.strokeStyle = 'rgba(214,200,255,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -855,7 +906,7 @@ export class UI {
     const pulse = 0.5 + 0.5 * Math.sin(t * 3);
     ctx.save();
     ctx.font = font(20, 800);
-    const label = 'クリックしてはじめる';
+    const label = tch ? 'タップしてはじめる' : 'クリックしてはじめる';
     const bw = ctx.measureText(label).width + 70;
     ctx.shadowColor = 'rgba(255,233,168,0.8)'; ctx.shadowBlur = 10 + pulse * 16;
     const bg = ctx.createLinearGradient(0, by - 24, 0, by + 24);
@@ -870,7 +921,7 @@ export class UI {
 
     ctx.save();
     ctx.font = font(12, 700); ctx.fillStyle = 'rgba(214,200,255,0.7)'; ctx.textAlign = 'center';
-    ctx.fillText('P / Esc：ひとやすみ　　M：おとのオン・オフ', cx, Math.min(H - 16, by + 52));
+    ctx.fillText(tch ? '右上の ‖ で ひとやすみできるよ' : 'P / Esc：ひとやすみ　　M：おとのオン・オフ', cx, Math.min(H - 16, by + 52));
     ctx.restore();
   }
 
@@ -897,6 +948,7 @@ export class UI {
     const rg = ctx.createRadialGradient(W / 2, H * 0.5, 10, W / 2, H * 0.5, Math.max(W, H) * 0.6);
     rg.addColorStop(0, `rgba(203,184,240,${0.18 * a})`); rg.addColorStop(1, 'rgba(203,184,240,0)');
     ctx.fillStyle = rg; ctx.fillRect(0, 0, W, H);
+    if (this.portrait) { this.drawLevelUpPortrait(ctx, ups, t, a); ctx.restore(); return; }
 
     const wide = W >= 980;
     // ネムのカットイン（左端）
@@ -957,23 +1009,103 @@ export class UI {
       const rect = { x, y, w: cw, h: ch };
       this.cards.push(rect);
       if (k <= 0) return;
-      const hover = t > 0.45 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
+      const hover = !this.touch && t > 0.45 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
       this.drawCard(ctx, u, i, x, y + (1 - k) * 50 - (hover ? 8 : 0), cw, ch, clamp(k, 0, 1), hover);
     });
 
     ctx.font = font(13, 700); ctx.fillStyle = `rgba(214,200,255,${0.8 * a})`; ctx.textAlign = 'center';
-    ctx.fillText('1 / 2 / 3 キー か クリックで えらぶ', mid, cy + ch + 30);
+    ctx.fillText(this.touch ? 'タップで えらぶ' : '1 / 2 / 3 キー か クリックで えらぶ', mid, cy + ch + 30);
     ctx.restore();
   }
 
-  drawCard(ctx, u, i, x, y, w, h, k, hover) {
+  /** 縦長：上部にネムのカットイン、カード 3 枚を縦に並べる */
+  drawLevelUpPortrait(ctx, ups, t, a) {
+    const g = this.game, W = this.W, H = this.H;
+    const topH = H * 0.22;
+    // 上部の帯（ネムのカットイン）
+    const nk = easeOutCubic((t - 0.05) / 0.4);
+    ctx.save();
+    ctx.globalAlpha = nk;
+    const band = () => {
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(W, 0); ctx.lineTo(W, topH - 18);
+      for (let x = W; x >= 0; x -= 20) ctx.lineTo(x, topH - 12 + Math.sin(x * 0.05 + this.t * 2) * 5);
+      ctx.closePath();
+    };
+    band();
+    const bg = ctx.createLinearGradient(0, 0, 0, topH);
+    bg.addColorStop(0, 'rgba(34,26,72,0.94)'); bg.addColorStop(1, 'rgba(92,74,150,0.9)');
+    ctx.fillStyle = bg; ctx.fill();
+    ctx.save(); band(); ctx.clip();
+    const ph = H * 0.46;
+    const nx = W * 0.22 - (1 - nk) * W * 0.4;
+    try { drawNemuPortrait(ctx, nx, topH + ph * 0.52, ph, this.lvl.expr, this.t); } catch { /* noop */ }
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = W; x >= 0; x -= 20) { const yy = topH - 12 + Math.sin(x * 0.05 + this.t * 2) * 5; x === W ? ctx.moveTo(x, yy) : ctx.lineTo(x, yy); }
+    ctx.stroke();
+    ctx.restore();
+
+    // 見出し（右側）
+    const hx = W * 0.66;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const hs = Math.min(40, W * 0.075);
+    const hk = easeOutBack(t / 0.4);
+    ctx.save();
+    ctx.translate(hx, H * 0.055); ctx.scale(hk, hk);
+    ctx.font = font(hs, 900);
+    this.logoText(ctx, 'レベルアップ！', 0, 0, hs);
+    ctx.restore();
+    ctx.font = font(14, 700); ctx.fillStyle = `rgba(236,228,255,${a})`;
+    ctx.fillText(`Lv ${g.stats.level}　ほしいゆめを えらんでね`, hx, H * 0.055 + hs * 0.95);
+    if (this.lvl.line) {
+      const bk = easeOutBack((t - 0.25) / 0.35);
+      if (bk > 0) {
+        ctx.save();
+        ctx.globalAlpha = clamp((t - 0.25) / 0.2, 0, 1);
+        ctx.font = font(16, 800);
+        const tw = Math.min(ctx.measureText(this.lvl.line).width + 34, W * 0.6);
+        const by = H * 0.055 + hs * 0.95 + 46, bx = hx - tw / 2;
+        ctx.translate(hx, by); ctx.scale(bk, bk); ctx.translate(-hx, -by);
+        ctx.fillStyle = 'rgba(252,249,255,0.96)'; ctx.shadowColor = 'rgba(180,160,255,0.6)'; ctx.shadowBlur = 14;
+        rr(ctx, bx, by - 20, tw, 40, 20); ctx.fill(); ctx.shadowBlur = 0;
+        // しっぽはネム（左）へ
+        ctx.beginPath(); ctx.moveTo(bx + 4, by - 6); ctx.lineTo(bx - 14, by + 2); ctx.lineTo(bx + 6, by + 8); ctx.fill();
+        ctx.fillStyle = C.ink;
+        ctx.fillText(this.lvl.line, hx, by + 1, tw - 20);
+        ctx.restore();
+      }
+    }
+
+    // カード（縦並び・横長）
+    const gap = 16;
+    const cw = W * 0.88, x = (W - cw) / 2;
+    const top = topH + 6, bottom = H * 0.95 - 26;
+    const ch = Math.min(215, (bottom - top - gap * 2) / 3);
+    const total = ch * ups.length + gap * (ups.length - 1);
+    const y0 = top + Math.max(0, (bottom - top - total) / 2);
+    const m = g.input?.mouse || { x: -1, y: -1 };
+    this.cards = [];
+    ups.forEach((u, i) => {
+      const k = easeOutBack((t - 0.1 - i * 0.08) / 0.4);
+      const y = y0 + i * (ch + gap);
+      this.cards.push({ x, y, w: cw, h: ch });
+      if (k <= 0) return;
+      const hover = !this.touch && t > 0.45 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
+      this.drawCard(ctx, u, i, x + (1 - k) * 60, y - (hover ? 4 : 0), cw, ch, clamp(k, 0, 1), hover, true);
+    });
+    ctx.font = font(13, 700); ctx.fillStyle = `rgba(214,200,255,${0.8 * a})`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(this.touch ? 'タップで えらぶ' : '1 / 2 / 3 キー か クリックで えらぶ', W / 2, y0 + total + 24);
+  }
+
+  drawCard(ctx, u, i, x, y, w, h, k, hover, horiz = false) {
     const g = this.game;
     const evo = u.rarity === 'evolution';
     const rar = RARITY[u.rarity] || RARITY.common;
     const lv = g.upgradeLevels?.[u.id] || 0;
     ctx.save();
     ctx.globalAlpha = k;
-    const s = hover ? 1.04 : 1;
+    const s = hover ? (horiz ? 1.02 : 1.04) : 1;
     ctx.translate(x + w / 2, y + h / 2); ctx.scale(s, s); ctx.translate(-(x + w / 2), -(y + h / 2));
     // 影と光
     ctx.shadowColor = evo ? 'rgba(255,217,138,0.9)' : hover ? 'rgba(220,200,255,0.9)' : 'rgba(10,6,30,0.5)';
@@ -998,11 +1130,14 @@ export class UI {
       for (let j = 0; j < 3; j++) sparkle(ctx, x + w - 24 - j * 16, y + h - 20 - (j % 2) * 10, 4, '#a8d8ff', 0.5 + 0.5 * Math.sin(this.t * 3 + j));
     }
 
-    // 番号
-    ctx.fillStyle = evo ? '#f2c26b' : '#b9a2ee';
-    ctx.beginPath(); ctx.arc(x + 24, y + 24, 14, 0, TAU); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = font(15, 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(String(i + 1), x + 24, y + 25);
+    // 番号（タッチ時はキー表記なし）
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (!this.touch) {
+      ctx.fillStyle = evo ? '#f2c26b' : '#b9a2ee';
+      ctx.beginPath(); ctx.arc(x + 24, y + 24, 14, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = font(15, 900);
+      ctx.fillText(String(i + 1), x + 24, y + 25);
+    }
     // レア度
     const label = evo ? '★ しんか ★' : rar.label;
     ctx.font = font(11.5, 800);
@@ -1011,6 +1146,7 @@ export class UI {
     rr(ctx, x + w - lw - 14, y + 14, lw, 20, 10); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.fillText(label, x + w - lw / 2 - 14, y + 24.5);
 
+    if (horiz) { this.drawCardBodyHoriz(ctx, u, x, y, w, h, hover, evo, lv); ctx.restore(); return; }
     // アイコン
     const iy = y + 74;
     drawUpgradeIcon(ctx, u, x + w / 2, iy, 30 + (hover ? 2 : 0), this.t);
@@ -1054,27 +1190,69 @@ export class UI {
     ctx.restore();
   }
 
+  drawCardBodyHoriz(ctx, u, x, y, w, h, hover, evo, lv) {
+    const ix = x + 62, iy = y + Math.min(h * 0.45, 96);
+    drawUpgradeIcon(ctx, u, ix, iy, 32 + (hover ? 2 : 0), this.t);
+    const tx = x + 116, tw = w - 116 - 20;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = evo ? '#8a5a12' : C.ink;
+    let ns = 20;
+    ctx.font = font(ns, 900);
+    while (ctx.measureText(u.name).width > tw - 70 && ns > 13) ctx.font = font(--ns, 900);
+    ctx.fillText(u.name, tx, y + 50);
+    ctx.font = font(12.5, 800);
+    let ly = y + 76;
+    if (evo) { ctx.fillStyle = '#c08a2a'; ctx.fillText('ゆめが ひとつに とけあう…', tx, ly); }
+    else if (u.rarity === 'fallback') { ctx.fillStyle = '#c07a9a'; ctx.fillText('おまけ', tx, ly); }
+    else {
+      ctx.fillStyle = lv === 0 ? '#e27aa5' : C.inkSoft;
+      const lt = lv === 0 ? '✦ あたらしい ✦' : `Lv ${lv} → ${lv + 1}`;
+      ctx.fillText(lt, tx, ly);
+      if (u.maxLevel <= 8) {
+        const off = ctx.measureText(lt).width + 16;
+        for (let j = 0; j < u.maxLevel; j++) {
+          starPath(ctx, tx + off + j * 14, ly, 5.5, 2.6);
+          ctx.fillStyle = j < lv ? '#b9a2ee' : j === lv ? (Math.sin(this.t * 6) > 0 ? '#f5b5c8' : '#fbd9e6') : 'rgba(185,162,238,0.25)';
+          ctx.fill();
+        }
+      }
+    }
+    ctx.font = font(14, 700); ctx.fillStyle = evo ? '#7a5418' : '#5a4a88'; ctx.textBaseline = 'top';
+    const text = typeof u.desc === 'function' ? u.desc(lv) : String(u.desc ?? '');
+    const lines = wrapText(ctx, text, tw);
+    const lh = 21, dy = y + 96;
+    const maxLines = Math.max(1, Math.floor((h - (dy - y) - (evo ? 30 : 12)) / lh));
+    lines.slice(0, maxLines).forEach((ln, j) => ctx.fillText(ln, tx, dy + j * lh));
+    if (evo && u.requires) {
+      const names = Object.keys(u.requires).map((id) => getUpgrade(id)?.name || id).join(' ＋ ');
+      ctx.font = font(11, 700); ctx.fillStyle = '#b08840'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillText(names, x + w / 2, y + h - 14);
+    }
+  }
+
   // ---- ポーズ ---------------------------------------------------------------
   drawPause(ctx) {
     const W = this.W, H = this.H;
     ctx.save();
-    ctx.fillStyle = 'rgba(16,12,40,0.68)'; ctx.fillRect(0, 0, W, H);
-    const ph = H * 0.7;
-    try { drawNemuPortrait(ctx, W * 0.76, H + ph * 0.02, ph, 'sleepy', this.t); } catch { /* noop */ }
-    const cx = W * 0.38;
+    const port = this.portrait;
+    ctx.fillStyle = `rgba(16,12,40,${port ? 0.8 : 0.68})`; ctx.fillRect(0, 0, W, H);
+    const ph = port ? H * 0.5 : H * 0.7;
+    try { drawNemuPortrait(ctx, port ? W * 0.5 : W * 0.76, H + ph * 0.02, ph, 'sleepy', this.t); } catch { /* noop */ }
+    const cx = port ? W / 2 : W * 0.38;
+    const ty = port ? H * 0.16 : H * 0.3;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.font = font(44, 900);
-    this.logoText(ctx, 'ひとやすみ…', cx, H * 0.3, 44);
+    this.logoText(ctx, 'ひとやすみ…', cx, ty, 44);
     for (let i = 0; i < 3; i++) {
       const k = (this.t * 0.5 + i / 3) % 1;
       ctx.globalAlpha = Math.sin(k * Math.PI);
       ctx.font = font(18 + i * 6, 800); ctx.fillStyle = '#cbb8f0';
-      ctx.fillText('z', cx + 150 + i * 16, H * 0.27 - k * 40 - i * 10);
+      ctx.fillText('z', cx + 150 + i * 16, ty - 20 - k * 40 - i * 10);
     }
     ctx.globalAlpha = 1;
     ctx.font = font(16, 700); ctx.fillStyle = '#ece4ff';
-    ctx.fillText('クリック / P / Esc で つづきから', cx, H * 0.3 + 52);
-    this.drawResults(ctx, cx, H * 0.42, Math.min(480, W * 0.5), 1, false);
+    ctx.fillText(this.touch || port ? 'タップで つづきから' : 'クリック / P / Esc で つづきから', cx, ty + 52);
+    this.drawResults(ctx, cx, port ? ty + 90 : H * 0.42, port ? W * 0.92 : Math.min(480, W * 0.5), 1, false);
     ctx.restore();
   }
 
@@ -1138,7 +1316,7 @@ export class UI {
     ctx.save();
     ctx.globalAlpha = clamp(((g.endTimer ?? 0) - 0.8) / 0.4, 0, 1);
     ctx.font = font(18, 800);
-    const label = 'クリックでもういちど';
+    const label = this.touch || this.portrait ? 'タップでもういちど' : 'クリックでもういちど';
     const bw = ctx.measureText(label).width + 64;
     ctx.shadowColor = light ? 'rgba(255,200,150,0.8)' : 'rgba(203,184,240,0.8)'; ctx.shadowBlur = 8 + pulse * 14;
     ctx.fillStyle = light ? '#fffaf0' : '#f4eeff';
@@ -1163,6 +1341,19 @@ export class UI {
     ctx.restore();
   }
 
+  /** ゲームオーバー/勝利のレイアウト（横長：左に結果・右にネム／縦長：上に結果・下にネム） */
+  endLayout() {
+    const W = this.W, H = this.H;
+    if (this.portrait) {
+      const ph = H * 0.46;
+      return { port: true, ph, nx: W * 0.5, cx: W / 2, titleY: H * 0.075, resY: H * 0.075 + 80, resW: W * 0.92,
+        bx: W * 0.5, by: H * 0.99 - ph - 18 };
+    }
+    const ph = H * 0.84;
+    return { port: false, ph, nx: W * 0.76, cx: Math.min(W * 0.36, W * 0.76 - ph * 0.3 - 260), titleY: H * 0.17, resY: H * 0.3,
+      resW: Math.min(500, W * 0.52), bx: W * 0.7, by: H * 0.99 - ph * 0.98 - 18 };
+  }
+
   // ---- ゲームオーバー --------------------------------------------------------
   drawGameOver(ctx) {
     const W = this.W, H = this.H, t = this.end.t;
@@ -1177,25 +1368,26 @@ export class UI {
       sparkle(ctx, ((i * 0.381) % 1) * W, k * H, 2 + (i % 3), '#cbb8f0', a * 0.5 * Math.sin(k * Math.PI));
     }
     // ネム（teary）
-    const ph = H * 0.84, nk = easeOutCubic((t - 0.2) / 0.8);
+    const L = this.endLayout();
+    const ph = L.ph, nk = easeOutCubic((t - 0.2) / 0.8);
     ctx.save();
     ctx.globalAlpha = nk;
-    try { drawNemuPortrait(ctx, W * 0.76, H * 0.99 + (1 - nk) * 30, ph, 'teary', this.t); } catch { /* noop */ }
+    try { drawNemuPortrait(ctx, L.nx, H * 0.99 + (1 - nk) * 30, ph, 'teary', this.t); } catch { /* noop */ }
     ctx.restore();
-    this.drawLineBubble(ctx, this.end.line, W * 0.7, H * 0.99 - ph * 0.98 - 18, clamp((t - 0.9) / 0.4, 0, 1));
 
-    const cx = Math.min(W * 0.36, W * 0.76 - ph * 0.3 - 260);
+    const cx = L.cx;
     const tk = clamp((t - 0.3) / 0.6, 0, 1);
     ctx.globalAlpha = tk;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const fs = Math.min(52, W * 0.045);
+    const fs = L.port ? Math.min(52, W * 0.085) : Math.min(52, W * 0.045);
     ctx.font = font(fs, 900);
-    this.logoText(ctx, '目が覚めちゃった…', cx, H * 0.17 + (1 - tk) * 10, fs);
+    this.logoText(ctx, '目が覚めちゃった…', cx, L.titleY + (1 - tk) * 10, fs);
     ctx.font = font(14, 700); ctx.fillStyle = '#cbb8f0';
-    ctx.fillText('星明かりが消えて、夢がほどけてしまった', cx, H * 0.17 + fs * 0.85);
+    ctx.fillText('星明かりが消えて、夢がほどけてしまった', cx, L.titleY + fs * 0.85);
     ctx.globalAlpha = 1;
-    const pH = this.drawResults(ctx, cx, H * 0.3, Math.min(500, W * 0.52), clamp((t - 0.6) / 0.5, 0, 1), true);
-    this.drawEndPrompt(ctx, cx, Math.min(H - 36, H * 0.3 + pH + 44), false);
+    const pH = this.drawResults(ctx, cx, L.resY, L.resW, clamp((t - 0.6) / 0.5, 0, 1), true);
+    this.drawEndPrompt(ctx, cx, Math.min(H - 36, L.resY + pH + 44), false);
+    this.drawLineBubble(ctx, this.end.line, L.bx, L.by, clamp((t - 0.9) / 0.4, 0, 1));
     ctx.restore();
   }
 
@@ -1210,7 +1402,8 @@ export class UI {
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
     // 朝日
     const sunY = H * 1.05 - easeOutCubic(t / 3) * H * 0.18;
-    const sg = ctx.createRadialGradient(W * 0.42, sunY, 10, W * 0.42, sunY, H * 0.7);
+    const sunX = this.portrait ? W * 0.5 : W * 0.42;
+    const sg = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, H * 0.7);
     sg.addColorStop(0, 'rgba(255,250,225,0.95)'); sg.addColorStop(0.25, 'rgba(255,230,180,0.55)'); sg.addColorStop(1, 'rgba(255,220,200,0)');
     ctx.fillStyle = sg; ctx.fillRect(0, 0, W, H);
     // 消えていく星
@@ -1230,26 +1423,28 @@ export class UI {
     }
     ctx.globalAlpha = 1;
     // ネム（happy）
-    const ph = H * 0.84, nk = easeOutBack((t - 0.4) / 0.7);
+    const L = this.endLayout();
+    const ph = L.ph, nk = easeOutBack((t - 0.4) / 0.7);
     ctx.save();
     ctx.globalAlpha = clamp((t - 0.4) / 0.4, 0, 1);
-    try { drawNemuPortrait(ctx, W * 0.76, H * 0.99 + (1 - nk) * 40 + Math.sin(this.t * 2) * 3, ph, 'happy', this.t); } catch { /* noop */ }
+    try { drawNemuPortrait(ctx, L.nx, H * 0.99 + (1 - nk) * 40 + Math.sin(this.t * 2) * 3, ph, 'happy', this.t); } catch { /* noop */ }
     ctx.restore();
-    this.drawLineBubble(ctx, this.end.line, W * 0.7, H * 0.99 - ph * 0.98 - 18, clamp((t - 1.1) / 0.4, 0, 1));
 
-    const cx = Math.min(W * 0.36, W * 0.76 - ph * 0.3 - 260);
+    const cx = L.cx;
     const tk = clamp((t - 0.5) / 0.6, 0, 1);
     ctx.globalAlpha = tk;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const fs = Math.min(56, W * 0.048);
+    const fs = L.port ? Math.min(56, W * 0.1) : Math.min(56, W * 0.048);
+    const vy = L.port ? L.titleY - fs * 0.2 : H * 0.14;
     ctx.font = font(fs, 900);
-    this.logoText(ctx, '夜明け', cx, H * 0.14, fs);
+    this.logoText(ctx, '夜明け', cx, vy, fs);
     ctx.font = font(fs * 0.45, 900);
-    this.logoText(ctx, 'おはよう、ネム。', cx, H * 0.14 + fs * 0.9, fs * 0.45);
-    for (let i = 0; i < 4; i++) sparkle(ctx, cx - fs * 2 + i * fs * 1.33, H * 0.14 - fs * 0.7 + Math.sin(this.t * 2 + i) * 5, 6, '#fffaf0', 0.5 + 0.5 * Math.sin(this.t * 4 + i));
+    this.logoText(ctx, 'おはよう、ネム。', cx, vy + fs * 0.9, fs * 0.45);
+    for (let i = 0; i < 4; i++) sparkle(ctx, cx - fs * 2 + i * fs * 1.33, vy - fs * 0.7 + Math.sin(this.t * 2 + i) * 5, 6, '#fffaf0', 0.5 + 0.5 * Math.sin(this.t * 4 + i));
     ctx.globalAlpha = 1;
-    const pH = this.drawResults(ctx, cx, H * 0.3, Math.min(500, W * 0.52), clamp((t - 0.8) / 0.5, 0, 1), true, true);
-    this.drawEndPrompt(ctx, cx, Math.min(H - 36, H * 0.3 + pH + 44), true);
+    const pH = this.drawResults(ctx, cx, L.resY, L.resW, clamp((t - 0.8) / 0.5, 0, 1), true, true);
+    this.drawEndPrompt(ctx, cx, Math.min(H - 36, L.resY + pH + 44), true);
+    this.drawLineBubble(ctx, this.end.line, L.bx, L.by, clamp((t - 1.1) / 0.4, 0, 1));
     ctx.restore();
   }
 }
