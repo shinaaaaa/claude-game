@@ -8,7 +8,15 @@
 - **連鎖**: 斬った/倒した敵から光の破片が飛ぶ、倒すと爆ぜる、爆発で回復…などアップグレードが互いに連鎖し、ビルド次第で画面全体が一太刀で消し飛ぶ「壊れ」を目指す。
 - **コンボ**: 撃破が途切れないとコンボ倍率（ダメージ/XP）。大コンボを決めると**スローモーション + 画面が光の粒になって散る**演出。
 - 敵（影の魔物）は光の中でしか見えない。光の外では目だけ光る。
-- 世界時間 5 分で「闇の王」出現。倒せば勝利。
+- 世界時間 5 分でボス「常夜の姫・宵（よい）」出現。倒せば勝利。
+
+## キャラクター（**可愛い女の子は必須**）
+- **主人公: 灯（ともり）** — 灯火の精霊の少女。小柄、白〜淡金の長い髪（毛先が光の粒に溶ける）、巫女風の白衣＋緋袴、髪に小さな提灯の髪飾り、光る刀「灯刃」を持つ。明るく少し生意気、でも健気。一人称「わたし」。
+  - ゲーム内はちびキャラ（等身 2〜2.5、高さ ~44px）を Canvas で描画。待機（呼吸・髪揺れ・まばたき）、移動（ボブ・髪たなびき・向き反転）、斬り抜け（前傾＋刀を振り抜く）、被弾（><顔）、低光量（不安顔）。
+  - UI 用の大きな立ち絵/バストアップ（タイトル、レベルアップのカットイン、ゲームオーバー、勝利）を表情差分つきで。
+  - セリフ（短い吹き出し）: 開始、レベルアップ、大コンボ、被弾、光が少ない、ボス出現、勝利、敗北。
+- **ボス: 宵（よい）** — 常夜の姫。灯と対になる闇の少女。黒髪、黒と紫の十二単風、冷たい月色の瞳、影の扇。ボス戦は宵本人＋影の眷属。台詞あり（登場・フェーズ移行・撃破）。
+- 描画は全て `src/characters.js`（キャラクターアーティスト担当）。画像ファイルは使わず Canvas パスで描く（オフスクリーンにキャッシュ可）。
 
 ## 操作
 - WASD / 矢印: 移動（時間が流れる）
@@ -32,6 +40,7 @@
 | `src/player.js`, `src/weapons.js`, `src/enemies.js` | 戦闘エージェント | プレイヤー、斬り抜け、連鎖効果、敵、ウェーブ、ボス |
 | `src/upgrades.js`, `src/pickups.js`, `src/ui.js` | 進行/UIエージェント | アップグレード、経験値、HUD、各画面 |
 | `src/fx.js`, `src/audio.js` | 演出エージェント | パーティクル、画面揺れ、光/闇、スロー演出、効果音・BGM |
+| `src/characters.js` | キャラクターアーティスト | 灯・宵のちびキャラ/立ち絵/表情/セリフ |
 
 **自分の担当ファイル以外は編集しない。** 契約を変えたいときはリードに報告。
 
@@ -151,6 +160,18 @@ export class AudioManager { init(); play(name); startMusic(); stopMusic(); setMu
 // name: 'slash'|'hit'|'enemyDie'|'shard'|'explode'|'pickup'|'levelup'|'hurt'|'combo'|'bossSpawn'|'bossDie'|'victory'|'gameover'|'select'|'noCharge'
 // setTimeScale: 時間停止中は BGM をローパス/ピッチダウンして「止まった」感を出す
 ```
+
+### `src/characters.js`
+```
+export function drawTomori(ctx, x, y, o)   // ワールド座標のちびキャラ。o: {facing:1|-1, state:'idle'|'run'|'dash'|'hurt', t /*実時間*/, aimAngle, lowLight:bool, invuln:bool, scale=1}
+export function drawTomoriPortrait(ctx, x, y, h, expression, t)  // 画面座標。h=高さpx。x,y は足元中央。expression: 'smile'|'determined'|'surprised'|'hurt'|'sad'|'joy'|'smug'
+export function drawYoi(ctx, x, y, o)      // ワールド座標のボス本体（大きめ ~120px）。o: {facing, state:'idle'|'cast'|'charge'|'hurt'|'enraged', t, phase, scale=1}
+export function drawYoiPortrait(ctx, x, y, h, expression, t) // expression: 'cold'|'smile'|'angry'|'defeated'
+export const LINES  // {start:[], levelup:[], combo:[], hurt:[], lowLight:[], bossSpawn:[], victory:[], gameover:[], yoiAppear:[], yoiPhase:[], yoiDefeat:[]}  各セリフ文字列の配列
+export function sayLine(game, key, who = 'tomori')  // game.ui.say(...) を呼ぶ（クールダウン付き）
+```
+UI 側（ui.js）は `ui.say(who, text, expression, duration=2.5)` を実装し、画面下部に顔アイコン付きの吹き出しを表示する。
+player.js は描画に drawTomori を使い、hurt 時などに sayLine を呼ぶ。enemies.js はボス描画に drawYoi を使う。
 
 ## 描画順（game.js）
 クリア → カメラ変換(+揺れ) → fx.drawBackground → pickups → enemies → enemyBullets → bullets → player(+drawPlayerWeapons) → fx.drawWorld → 解除 → fx.drawLighting → fx.drawScreen → ui.drawHUD → 状態別画面
