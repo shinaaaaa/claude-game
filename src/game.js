@@ -1,4 +1,4 @@
-import { input, attachInput } from './input.js';
+import { input, attachInput, drawStick } from './input.js';
 import { compact, dist2 } from './util.js';
 import { Player } from './player.js';
 import { WaveDirector, drawTelegraphs } from './enemies.js';
@@ -29,16 +29,22 @@ export class Game {
     this.resetWorld();
     this.resize();
     window.addEventListener('resize', () => this.resize());
-    attachInput(canvas, () => this.audio.init());
+    attachInput(canvas, () => this.audio.init(), () => this.viewScale);
   }
 
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
-    this.dpr = dpr;
-    this.canvas.width = Math.floor(this.width * dpr);
-    this.canvas.height = Math.floor(this.height * dpr);
+    // Logical canvas size: on small screens (phones) we render a slightly larger logical
+    // area and scale it down, so the short side is at least ~540 logical px.
+    const iw = window.innerWidth, ih = window.innerHeight;
+    const viewScale = Math.min(1, Math.min(iw, ih) / 540);
+    this.viewScale = viewScale;
+    this.width = iw / viewScale;
+    this.height = ih / viewScale;
+    this.portrait = ih > iw;
+    // `dpr` = backing-store pixels per logical px (other modules size offscreens with it)
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2) * viewScale;
+    this.canvas.width = Math.floor(iw * Math.min(window.devicePixelRatio || 1, 2));
+    this.canvas.height = Math.floor(ih * Math.min(window.devicePixelRatio || 1, 2));
   }
 
   resetWorld() {
@@ -172,6 +178,7 @@ export class Game {
         break;
       case 'playing':
         if (input.wasPressed('KeyP', 'Escape')) { this.state = 'paused'; break; }
+        if (m.clicked && this.ui.hitPauseButton?.(m.x, m.y)) { m.clicked = false; this.state = 'paused'; break; }
         this.updatePlaying(dt);
         break;
       case 'paused':
@@ -326,6 +333,7 @@ export class Game {
       ctx.restore();
       this.fx.drawScreen(ctx, this);
       this.ui.drawHUD(ctx);
+      drawStick(ctx);
     }
 
     switch (this.state) {
