@@ -1,46 +1,57 @@
-# 灯刃 -TOMOSHIBA-  設計書
+# ネムと星屑の夜 — 設計書
 
-## コンセプト（プレイヤーの「癖」= 時間が止まる剣戦 × 光の精霊の無双＋壊れビルド）
-- 闇の世界。プレイヤーは灯火の精霊。**光の半径 = HP**。被弾で光が縮み視界も狭まる。光が消えたら終わり。
-- **時間は自分が動いている間だけ流れる。** 静止中はほぼ停止（timeScale 0.04）。歩くと流れ、ダッシュ中は等速。
-  → 止まった世界で敵配置を読み、「どこを斬り抜けるか」を詰将棋的に考えるのが核。
-- **斬り抜け（ダッシュ斬り）**: クリック（または Space）でマウス方向へ一瞬で突進し、経路上の敵すべてを斬る。チャージ制（初期3、時間経過で回復）。
-- **連鎖**: 斬った/倒した敵から光の破片が飛ぶ、倒すと爆ぜる、爆発で回復…などアップグレードが互いに連鎖し、ビルド次第で画面全体が一太刀で消し飛ぶ「壊れ」を目指す。
-- **コンボ**: 撃破が途切れないとコンボ倍率（ダメージ/XP）。大コンボを決めると**スローモーション + 画面が光の粒になって散る**演出。
-- 敵（影の魔物）は光の中でしか見えない。光の外では目だけ光る。
-- 世界時間 5 分でボス「常夜の姫・宵（よい）」出現。倒せば勝利。
+## ヒアリング結果（ユーザーの「癖」= 最優先事項）
+- **可愛い女の子は必須。** 淡い色合い・儚さ・ふわふわ・眠たげな雰囲気、すべて刺さる。
+- プレイヤーは**その娘を操作して遊ぶ**。
+- 手触り: **儚いのに実は強い（ギャップ）**。
+- 見た目: **淡いラベンダーのネグリジェ風**。
+- 世界: **星空と月の世界**（夢の夜）。
+- 武器: **抱えた「ぎゅっとまくら」やぬいぐるみ**。
+- 仕組み: **動いている間だけ時間が流れる** ／ まくらを振りながら突進して悪夢の群れを一気に払う ／ 星のかけらで強化が連鎖して無双。
+- 性格: **甘えん坊でふにゃふにゃ**。
+- 敵: おまかせ → **可愛いけれど少し怖い悪夢**。
 
-## キャラクター（**可愛い女の子は必須**）
-- **主人公: 灯（ともり）** — 灯火の精霊の少女。小柄、白〜淡金の長い髪（毛先が光の粒に溶ける）、巫女風の白衣＋緋袴、髪に小さな提灯の髪飾り、光る刀「灯刃」を持つ。明るく少し生意気、でも健気。一人称「わたし」。
-  - ゲーム内はちびキャラ（等身 2〜2.5、高さ ~44px）を Canvas で描画。待機（呼吸・髪揺れ・まばたき）、移動（ボブ・髪たなびき・向き反転）、斬り抜け（前傾＋刀を振り抜く）、被弾（><顔）、低光量（不安顔）。
-  - UI 用の大きな立ち絵/バストアップ（タイトル、レベルアップのカットイン、ゲームオーバー、勝利）を表情差分つきで。
-  - セリフ（短い吹き出し）: 開始、レベルアップ、大コンボ、被弾、光が少ない、ボス出現、勝利、敗北。
-- **ボス: 宵（よい）** — 常夜の姫。灯と対になる闇の少女。黒髪、黒と紫の十二単風、冷たい月色の瞳、影の扇。ボス戦は宵本人＋影の眷属。台詞あり（登場・フェーズ移行・撃破）。
-- 描画は全て `src/characters.js`（キャラクターアーティスト担当）。画像ファイルは使わず Canvas パスで描く（オフスクリーンにキャッシュ可）。
+## 主人公: ネム
+- 小柄（等身 2〜2.5 のちびキャラ / 立ち絵は 5〜6 頭身くらいの華奢な少女）。
+- 淡いラベンダー〜白のネグリジェ（フリル、ふんわりした裾、ぶかぶかの長い袖で手が半分隠れる）、ナイトキャップ（先に小さな星のぽんぽん）。
+- 髪: 白〜淡い銀ラベンダーの長いふわふわの髪、毛先が星屑に溶ける。眠たげな半目、淡い紫〜水色の大きな瞳、頬の赤み。素足。
+- いつもうさぎのぬいぐるみ「モフ」と、ふかふかの枕を抱えている。戦闘では枕を振り回して突進（ぶかぶか袖がはためく）。モフも強化で一緒に戦う（周回する等）。
+- 話し方: 甘えん坊でふにゃふにゃ。「えへへ…」「ほめて…？」「ねむい…けど、がんばる…」「やだぁ…いたい…」。一人称「ネム」。
+- ギャップ: 普段はぽやぽや。大コンボやボス撃破の瞬間だけ、半目がぱちっと開いて星が瞬く（一瞬だけ凛とする）。
+- 既存作品のキャラクターを再現しないこと。オリジナルデザイン。
+
+## コンセプト
+- 星空と月の夢の世界。ネムの周りの「星明かり」の半径 = HP（被弾で縮み、視界も狭まる）。消えたら目が覚めて（ゲームオーバー）しまう。
+- **時間はネムが動いている間だけ流れる。** 静止中はほぼ停止（timeScale 0.04）。止まった夜空で悪夢の配置を読み、どこを突っ切るか考える。
+- **ぎゅっと突進（ダッシュ）**: クリック / Space でマウス方向へ一瞬で突進し、経路上の悪夢すべてを枕で払う。チャージ制。
+- **連鎖**: 払った/倒した悪夢から星のかけらが飛ぶ、弾けて星屑爆発、爆発で回復… 強化が互いに連鎖して画面全体を一掃する「壊れ」を目指す。
+- **コンボ**: 撃破を繋ぐと倍率。25 コンボごとにスローモーション＋流れ星が降り注ぐ演出＋ネムが一瞬凛とするカットイン。
+- 悪夢は星明かりの中でしか見えない。外では目だけ光る。
+- 世界時間 5 分でボス「夜喰い月（よぐいづき）」出現。泣き顔の大きな黒い月。倒せば夜明け（勝利）。
 
 ## 操作
 - WASD / 矢印: 移動（時間が流れる）
-- マウス: 照準。**左クリック / Space: 斬り抜け**（マウス位置へ。最大距離あり）
+- マウス: 照準。**左クリック / Space: ぎゅっと突進**
 - 1/2/3 またはクリック: レベルアップ選択
 - P / Esc: ポーズ、M: ミュート
 - Enter / クリック: スタート、リトライ
 
 ## 技術
-- 依存なしの素の JavaScript（ES Modules）+ Canvas 2D。ビルド不要。`python3 -m http.server` 等で `index.html` を開く。
+- 依存なしの素の JavaScript（ES Modules）+ Canvas 2D + WebAudio。画像・音声ファイル無し。ビルド不要。
 - ワールド座標（無限平面）、カメラ追従。画面座標は CSS px。
-- **dt（実時間）と wdt（世界時間 = dt × game.timeScale）を区別すること。**
-  - プレイヤーの移動・ダッシュ移動は実時間 dt。
-  - 敵・弾・スポーン・クールダウン・ゲーム経過時間・コンボタイマーは世界時間 wdt。
+- **dt（実時間）と wdt（世界時間 = dt × game.timeScale）を区別する。**
+  - ネムの移動・突進移動は実時間 dt。
+  - 敵・弾・スポーン・クールダウン・経過時間・コンボタイマーは世界時間 wdt。
 - テスト/デバッグ用に `window.__game`。
 
 ## モジュールと担当
 | ファイル | 担当 | 内容 |
 |---|---|---|
-| `src/main.js`, `src/game.js`, `src/input.js`, `src/util.js` | リード | ループ、状態遷移、時間制御、衝突判定、カメラ |
-| `src/player.js`, `src/weapons.js`, `src/enemies.js` | 戦闘エージェント | プレイヤー、斬り抜け、連鎖効果、敵、ウェーブ、ボス |
-| `src/upgrades.js`, `src/pickups.js`, `src/ui.js` | 進行/UIエージェント | アップグレード、経験値、HUD、各画面 |
-| `src/fx.js`, `src/audio.js` | 演出エージェント | パーティクル、画面揺れ、光/闇、スロー演出、効果音・BGM |
-| `src/characters.js` | キャラクターアーティスト | 灯・宵のちびキャラ/立ち絵/表情/セリフ |
+| `src/main.js`, `src/game.js`, `src/input.js`, `src/util.js` | リード | ループ、状態遷移、時間制御、衝突、カメラ |
+| `src/characters.js` | キャラクターアーティスト | ネム（ちびキャラ・立ち絵・表情）、モフ、セリフ |
+| `src/player.js`, `src/weapons.js`, `src/enemies.js` | 戦闘エージェント | ネムの操作、突進、連鎖効果、悪夢、ウェーブ、ボス |
+| `src/upgrades.js`, `src/pickups.js`, `src/ui.js` | 進行/UIエージェント | 強化、星のかけら、HUD、各画面、吹き出し |
+| `src/fx.js`, `src/audio.js` | 演出エージェント | 星空背景、パーティクル、光と闇、スロー演出、効果音・BGM |
 
 **自分の担当ファイル以外は編集しない。** 契約を変えたいときはリードに報告。
 
@@ -48,74 +59,82 @@
 
 ### `game`（`src/game.js`）
 ```
-game.width, game.height, game.ctx, game.canvas
+game.width, game.height, game.ctx, game.canvas, game.dpr
 game.state        // 'title'|'playing'|'levelup'|'paused'|'gameover'|'victory'
 game.time         // 世界経過秒
-game.timeScale    // 現在の時間倍率（0.04〜1）。player.activity と slowMo/hitStop から game.js が算出
+game.timeScale    // 現在の時間倍率（0.04〜1）
 game.realTime     // 実時間累計
-game.player, game.enemies, game.bullets (プレイヤー側の光弾), game.enemyBullets, game.pickups
+game.player, game.enemies, game.bullets (ネム側の星弾), game.enemyBullets, game.pickups
 game.camera {x,y}, game.mouseWorld {x,y}
 game.fx, game.audio, game.ui, game.director, game.input
 game.stats        // {kills, level, xp, xpNext, bossSpawned, bossDefeated, maxCombo}
-game.combo        // {count, timer, mult}  timer は世界時間で減る（静止中は保持される）
+game.combo        // {count, timer, mult}  timer は世界時間で減る
 game.pendingUpgrades, game.upgradeLevels {id: level}
 game.worldToScreen(x,y), game.screenToWorld(x,y)
-game.addXp(amount)                 // コンボ倍率は呼ぶ側では掛けない（game が掛ける）
+game.addXp(amount)                 // コンボ倍率は game が掛ける
 game.chooseUpgrade(i)
-game.onEnemyKilled(enemy, source)  // enemies.js が呼ぶ。source: 'dash'|'shard'|'explosion'|'orbit'|...  → ドロップ/統計/コンボ/weapons.onKill
+game.onEnemyKilled(enemy, source)  // enemies.js が呼ぶ。source: 'dash'|'shard'|'explosion'|'orbit'|'lightning'|'trail'
 game.onPlayerDeath(), game.onBossDefeated()
-game.slowMo(duration, scale)       // 実時間 duration 秒、timeScale に scale を上限として掛ける
+game.slowMo(duration, scale)       // 実時間 duration 秒
 game.hitStop(duration)             // 実時間 duration 秒、世界を完全停止
 game.start()
 ```
-衝突判定（光弾×敵、敵×プレイヤー、敵弾×プレイヤー、ピックアップ）は game.js。各エンティティは `x, y, r, dead`。
-**斬り抜けの判定は weapons.js**（線分×円）。
+衝突判定（星弾×敵、敵×ネム、敵弾×ネム、ピックアップ）は game.js。各エンティティは `x, y, r, dead`。
+**突進の判定は weapons.js**（線分×円）。
+game.js は 25 コンボごとに `game.slowMo`、`fx.shatter`、`audio.play('combo')`、`ui.cutIn?.('awake')` を呼ぶ。
+
+### `src/characters.js`
+```
+export function drawNemu(ctx, x, y, o)
+  // ワールド座標のちびキャラ（高さ ~46px×scale）。(x,y) は体の中心＝当たり判定中心。
+  // o: {facing:1|-1, state:'idle'|'run'|'dash'|'hurt', t /*実時間*/, aimAngle, lowLight:bool, awake:bool /*一瞬凛とする*/, alpha=1, scale=1}
+export function drawNemuPortrait(ctx, x, y, h, expression, t)
+  // 画面座標の立ち絵。(x,y)=足元中央、h=高さpx（タイトルでは画面高の 85% 程度）
+  // expression: 'sleepy'|'smile'|'happy'|'pout'|'teary'|'surprised'|'awake'
+export function drawMofu(ctx, x, y, size, t, o)  // うさぎのぬいぐるみ「モフ」単体（オービタル等で使用）
+export const LINES  // {start, levelup, combo, hurt, lowLight, bossSpawn, victory, gameover, idle}: string[]
+export function sayLine(game, key)  // クールダウン付きで game.ui.say('nemu', text, expression) を呼ぶ
+```
 
 ### `src/player.js`
 ```
 export class Player {
   x, y, r, vx, vy, facing
-  light, maxLight            // HP（初期 100）
+  light, maxLight            // HP（初期 100）。「星明かり」
   invuln                     // 無敵残り（実時間）
-  activity                   // 0..1 このフレームの「動いている度合い」。game が timeScale 算出に使う。ダッシュ中は 1
-  dashing                    // 斬り抜け中か
-  dashCharges, maxDashCharges, dashRecharge // チャージ（世界時間で回復）
+  activity                   // 0..1。移動入力の大きさ、突進中 1、静止 0。game が timeScale 算出に使う
+  dashing, dashCharges, maxDashCharges
   stats: {
     moveSpeed, dashDamage, dashRange, dashChargeTime, maxDashCharges, dashWidth,
     lightRadiusMul, regen, magnet, critChance, critMult,
-    // 連鎖系（weapons.js が参照、upgrades.js が加算）:
     shardsOnHit, shardsOnKill, shardDamage, shardPierce, shardHoming,
-    explodeOnKill /*0=なし, n=半径/ダメージ段階*/, healOnKill, healOnExplode,
-    orbitals, afterimage /*斬り抜けの軌跡が残ってダメージ*/, chainLightning, comboDamage
+    explodeOnKill, healOnKill, healOnExplode,
+    orbitals /*周回するモフ*/, afterimage /*突進の軌跡が星の帯として残る*/, chainLightning /*流れ星が跳ねる*/, comboDamage
   }
-  update(dt, game)   // dt は実時間。移動・斬り抜け入力・チャージ回復(dt*game.timeScale)・weapons.updatePlayerWeapons を呼ぶ
-  draw(ctx, game)
-  hurt(amount, game, source)  // 斬り抜け中/無敵中は無効。weapons.onPlayerHurt を呼ぶ
-  heal(amount)
-  get lightRadius()
+  update(dt, game), draw(ctx, game), hurt(amount, game, source), heal(amount), get lightRadius()
 }
 ```
 
 ### `src/weapons.js`
 ```
-export class Bullet { x,y,vx,vy,r,damage,pierce,dead,crit,hitSet,homing, update(wdt, game), draw(ctx, game) }  // 光の破片
+export class Bullet { x,y,vx,vy,r,damage,pierce,dead,crit,hitSet,homing,source, update(wdt, game), draw(ctx, game) }  // 星のかけら弾
 export class EnemyBullet { x,y,vx,vy,r,damage,dead, update(wdt, game), draw(ctx, game) }
-export function performDash(player, game, tx, ty)  // 斬り抜け実行（経路判定・ダメージ・演出）
-export function updatePlayerWeapons(dt, player, game)  // オービタル、残像など（dt 実時間, game.timeScale 参照可）
+export function performDash(player, game, tx, ty)
+export function updatePlayerWeapons(dt, player, game)
 export function drawPlayerWeapons(ctx, player, game)
-export function onKill(enemy, game, source)   // 連鎖トリガ（破片、爆発、回復など）
+export function onKill(enemy, game, source)
 export function onPlayerHurt(game)
 ```
-連鎖の無限ループ防止：爆発→撃破→爆発 は可（壊れ要素）だが、1 フレームの爆発数に上限を設けて処理落ちを防ぐ。
+連鎖爆発は 1 フレームの上限を設け、超過はキューで次フレームへ。
 
 ### `src/enemies.js`
 ```
 export class Enemy { x,y,r,hp,maxHp,dead,xpValue,contactDamage,isBoss,type,
   update(wdt, game), draw(ctx, game), takeDamage(amount, game, {x,y,crit,source}) }
 export function createEnemy(type, x, y, game)
-export class WaveDirector { update(wdt, game) }  // 世界時間でスポーン、300 秒でボス
+export class WaveDirector { update(wdt, game) }  // 300 秒でボス
 ```
-敵は「止まった世界で読める」ように予備動作（テレグラフ）を明確に。突進前の溜め、弾を撃つ前の光る予告線など。
+悪夢は「止まった世界で読める」よう予備動作（テレグラフ）を明確に。
 
 ### `src/pickups.js`
 ```
@@ -125,7 +144,7 @@ export function dropFromEnemy(enemy, game)
 
 ### `src/upgrades.js`
 ```
-export const UPGRADES   // {id, name, desc(level)?, maxLevel, color, tags[], rarity, apply(player, game, level)}
+export const UPGRADES   // {id, name, desc(level), maxLevel, color, rarity, requires?, apply(player, game, level)}
 export function rollUpgrades(game, n = 3)
 export function applyUpgrade(game, upgrade)
 ```
@@ -133,24 +152,26 @@ export function applyUpgrade(game, upgrade)
 ### `src/ui.js`
 ```
 export class UI { constructor(game); update(dt); drawHUD(ctx); drawTitle(ctx); drawLevelUp(ctx);
-  drawPause(ctx); drawGameOver(ctx); drawVictory(ctx); handleClick(sx, sy) }
+  drawPause(ctx); drawGameOver(ctx); drawVictory(ctx); handleClick(sx, sy);
+  say(who, text, expression, duration = 2.5);   // 顔アイコン付き吹き出し
+  cutIn(expression, text?)                       // 大コンボ時などのネムのカットイン（短時間）
+}
 ```
-HUD: 光ゲージ、斬り抜けチャージ、XPバー、レベル、世界時間/5:00、キル、コンボ、時間停止中表示、ボスHP。
 
 ### `src/fx.js`
 ```
 export class FX {
   update(wdt, dt)
   burst(x, y, color, count = 12, speed = 200, life = 0.5)
-  slashTrail(x1, y1, x2, y2, width, color)   // 斬り抜けの軌跡
+  slashTrail(x1, y1, x2, y2, width, color)   // 突進の軌跡（星屑の帯）
   floatText(x, y, text, color = '#fff', size = 14)
   shake(amount); flash(color = '#fff', alpha = 0.4)
-  shatter(x, y, intensity)                    // 大コンボ時「光の粒になって散る」演出
+  shatter(x, y, intensity)                    // 大コンボ：流れ星と星屑が降り注ぐ
   getShakeOffset() -> {x, y}
-  drawBackground(ctx, game)   // ワールド座標
+  drawBackground(ctx, game)   // ワールド座標：夢の夜空の地面（雲海・星の野原など）
   drawWorld(ctx)              // ワールド座標
-  drawLighting(ctx, game)     // 画面座標：闇オーバーレイ＋光外の敵の目
-  drawScreen(ctx, game)       // 画面座標：フラッシュ、ビネット、時間停止中のモノクロ風ティント
+  drawLighting(ctx, game)     // 画面座標：夜の暗がり＋ネムの星明かり＋光外の悪夢の目
+  drawScreen(ctx, game)       // 画面座標：フラッシュ、ビネット、時間停止中の演出
 }
 ```
 
@@ -158,30 +179,19 @@ export class FX {
 ```
 export class AudioManager { init(); play(name); startMusic(); stopMusic(); setMuted(b); toggleMute(); setTimeScale(s) }
 // name: 'slash'|'hit'|'enemyDie'|'shard'|'explode'|'pickup'|'levelup'|'hurt'|'combo'|'bossSpawn'|'bossDie'|'victory'|'gameover'|'select'|'noCharge'
-// setTimeScale: 時間停止中は BGM をローパス/ピッチダウンして「止まった」感を出す
 ```
-
-### `src/characters.js`
-```
-export function drawTomori(ctx, x, y, o)   // ワールド座標のちびキャラ。o: {facing:1|-1, state:'idle'|'run'|'dash'|'hurt', t /*実時間*/, aimAngle, lowLight:bool, invuln:bool, scale=1}
-export function drawTomoriPortrait(ctx, x, y, h, expression, t)  // 画面座標。h=高さpx。x,y は足元中央。expression: 'smile'|'determined'|'surprised'|'hurt'|'sad'|'joy'|'smug'
-export function drawYoi(ctx, x, y, o)      // ワールド座標のボス本体（大きめ ~120px）。o: {facing, state:'idle'|'cast'|'charge'|'hurt'|'enraged', t, phase, scale=1}
-export function drawYoiPortrait(ctx, x, y, h, expression, t) // expression: 'cold'|'smile'|'angry'|'defeated'
-export const LINES  // {start:[], levelup:[], combo:[], hurt:[], lowLight:[], bossSpawn:[], victory:[], gameover:[], yoiAppear:[], yoiPhase:[], yoiDefeat:[]}  各セリフ文字列の配列
-export function sayLine(game, key, who = 'tomori')  // game.ui.say(...) を呼ぶ（クールダウン付き）
-```
-UI 側（ui.js）は `ui.say(who, text, expression, duration=2.5)` を実装し、画面下部に顔アイコン付きの吹き出しを表示する。
-player.js は描画に drawTomori を使い、hurt 時などに sayLine を呼ぶ。enemies.js はボス描画に drawYoi を使う。
 
 ## 描画順（game.js）
 クリア → カメラ変換(+揺れ) → fx.drawBackground → pickups → enemies → enemyBullets → bullets → player(+drawPlayerWeapons) → fx.drawWorld → 解除 → fx.drawLighting → fx.drawScreen → ui.drawHUD → 状態別画面
 
+## 色
+- 夜空: #0b0a1f 〜 #1a1640、ネム: ラベンダー #cbb8f0 / 白 #fbf7ff / 頬 #f5b5c8、星: #fff6d8 / #bfe3ff、悪夢: 墨紫 #2a1f3d + 目 #ff6b8a
+- 全体に「淡い・柔らかい・ふわふわ」。強い原色は避ける。
+
 ## バランス目安
-- 移動 230px/s、斬り抜け距離 260px、ダメージ 30、チャージ 3、回復 1.2 秒/個（世界時間）
+- 移動 230px/s、突進距離 260px、ダメージ 30、チャージ 3、回復 1.2 秒/個（世界時間）
 - 雑魚 HP 20〜60、ボス HP 6000 前後
-- 必要XP: `5 + n*4 + n^1.5`
-- 敵数は時間で増加（最大同時 ~300）
-- 最小 timeScale 0.04（完全停止ではない＝静止し続けると少しずつ迫られる）
+- 必要XP: `5 + n*4 + n^1.5`、敵の同時最大 ~300、最小 timeScale 0.04
 
 ## テスト
 `node tests/smoke.mjs [秒] [スクショパス]` — Playwright で自動プレイ、コンソールエラー無しを確認。

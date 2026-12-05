@@ -124,6 +124,7 @@ export class Game {
       this.slowMo(0.9, 0.15);
       this.fx.shatter(this.player.x, this.player.y, Math.min(3, c.count / 25));
       this.audio.play('combo');
+      this.ui.cutIn?.('awake');
     }
     dropFromEnemy(enemy, this);
     onKill(enemy, this, source);
