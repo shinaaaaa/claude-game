@@ -1,0 +1,29 @@
+{
+ "model": "Laxhar/noobai-XL-1.1",
+ "images": [
+  {
+   "index": 0,
+   "seed": 2055917043,
+   "sec": 26.0
+  },
+  {
+   "index": 1,
+   "seed": 1740257759,
+   "sec": 27.9
+  },
+  {
+   "index": 2,
+   "seed": 1467310602,
+   "sec": 25.4
+  },
+  {
+   "index": 3,
+   "seed": 1091755160,
+   "sec": 25.8
+  }
+ ],
+ "prompt_used": ", 1girl, solo, adult, mature female, cowboy shot, standing, white background, simple background, very long hair, wavy hair, silver hair, ahoge, crescent moon hair ornament, half-closed eyes, tsurime, sharp eyes, purple eyes, expressionless, bored, lavender nightgown, camisole, spaghetti strap, strap slip, lace trim, see-through skirt, bare shoulders, collarbone, cleavage, star choker, hugging pillow, white stuffed bunny, masterpiece, best quality, newest, absurdres, highres",
+ "negative_used": "penis, shota, aged down, toddler, nsfw, explicit, nude, nipples, pussy, sex, child, loli, aged down, blush, nose blush, upper body, portrait, close-up, long sleeves, turtleneck, jacket, dark clothes, scenery, detailed background, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry, worst quality, old, early",
+ "ok": true,
+ "sec_total": 199.6
+}
