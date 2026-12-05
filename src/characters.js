@@ -2357,7 +2357,7 @@ export function drawNemuPortrait(ctx, x, y, h, expression = 'sleepy', t = 0) {
 // The sprite is drawn ~58px tall (x scale), feet at y + 21 like the vector chibi, with procedural motion.
 export function drawNemu(ctx, x, y, o = {}) {
   const state = o.state || 'idle';
-  const art = spriteImages[state] || spriteImages.idle;
+  const art = spriteImages[state] || (state === 'dash' && spriteImages.run) || spriteImages.idle;
   if (!art) return drawNemuVector(ctx, x, y, o);
   const { img, footY, scale: sScale } = art;
   const t = o.t || 0, sc = (o.scale || 1) * sScale;
@@ -2366,7 +2366,7 @@ export function drawNemu(ctx, x, y, o = {}) {
   if (state === 'idle') { sy = 1 + Math.sin(t * 2.2) * 0.02; sx = 2 - sy; }
   else if (state === 'run') { bob = -Math.abs(Math.sin(t * 12)) * 3 * sc; rot = Math.sin(t * 12) * 0.05; }
   else if (state === 'dash') { sx = 1.12; sy = 0.92; }
-  else if (state === 'hurt') { shake = Math.sin(t * 60) * 1.5 * sc; }
+  else if (state === 'hurt') { shake = Math.sin(t * 60) * 1.5 * sc; rot = -0.12; }
   const facing = o.facing || 1;
   ctx.save();
   if (o.alpha != null && o.alpha < 1) ctx.globalAlpha *= o.alpha;

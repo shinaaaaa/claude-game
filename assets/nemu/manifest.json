@@ -1,5 +1,17 @@
 {
   "version": 1,
   "note": "colab/nemu_portraits.ipynb が生成した立ち絵の一覧。空ならプログラム描画の立ち絵を使う。",
-  "expressions": {}
+  "expressions": {},
+  "sprites": {
+    "idle": {
+      "file": "sprite_idle.png",
+      "footY": 0.98,
+      "scale": 1.25
+    },
+    "run": {
+      "file": "sprite_run.png",
+      "footY": 0.98,
+      "scale": 1.25
+    }
+  }
 }
