@@ -994,6 +994,11 @@ export class UI {
     ctx.font = font(12, 700); ctx.fillStyle = 'rgba(214,200,255,0.7)'; ctx.textAlign = 'center';
     ctx.fillText(tch ? '右上の ‖ で ひとやすみできるよ' : 'P / Esc：ひとやすみ　　M：おと　　G：おもいで　　←→：えらぶ', cx, Math.min(H - 14, sy + sh2 + 24));
     ctx.restore();
+    // クレジット（AI生成の明記）
+    ctx.save();
+    ctx.font = font(10, 600); ctx.fillStyle = 'rgba(214,200,255,0.55)'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.fillText('このゲームの絵・プログラム・音はAIで生成しています　MIT License', W / 2, H - 3);
+    ctx.restore();
   }
 
   /** 小さめのボタン（タイトル・おもいで・結果画面） */
