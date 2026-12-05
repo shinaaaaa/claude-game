@@ -169,19 +169,47 @@ export class FX {
   floatText(x, y, text, color = '#fff', size = 14)
   shake(amount); flash(color = '#fff', alpha = 0.4)
   shatter(x, y, intensity)                    // 大コンボ：流れ星と星屑が降り注ぐ
+  addLight(x, y, radius = 120, life = 0.5, color)  // 一時的な光源（ワールド座標）
   getShakeOffset() -> {x, y}
   drawBackground(ctx, game)   // ワールド座標：夢の夜空の地面（雲海・星の野原など）
   drawWorld(ctx)              // ワールド座標
   drawLighting(ctx, game)     // 画面座標：夜の暗がり＋ネムの星明かり＋光外の悪夢の目
-  drawScreen(ctx, game)       // 画面座標：フラッシュ、ビネット、時間停止中の演出
+                              //   ＋全画面の色かぶせ（ビネット・時間停止のもや・低HPの脈動・フラッシュ）
+  drawScreen(ctx, game)       // 画面座標：時間停止中の「z」と光の粒のみ
+  // 品質（自動調整）
+  setQuality(mode)            // 'auto'（既定）|'high'|'mid'|'low'。設定画面から呼ぶ
+  quality -> {mode, level 0..2, name, frameMs, resolutionScale}
+  resolutionScale             // 推奨の描画解像度倍率（high 1 / mid 0.85 / low 0.7）
+  lowFx                       // true のとき他モジュールも重い装飾（shadowBlur・ctx.filter・大きなグラデ）を省く
 }
 ```
+**演出の負荷と自動品質調整**
+- FX は実フレーム間隔の移動平均（`fx.frameMs`）を見て、プレイ中に 24ms（約 42fps 未満）が 0.6 秒続くと品質を1段下げ、18.5ms 未満が数秒続くと1段上げる（上げ下げを繰り返すと待ち時間が倍々に伸びる）。下げても速くならない場合（省電力モードの 30fps 固定など）は元に戻し、その速さを基準にする。最後の自動レベルは localStorage `nemu.fxQuality` に保存。
+- 段階ごとに変わるもの：パーティクル上限（2000/1000/450）と生成数倍率（1/0.6/0.35）、暗闇を切り抜く光の数（14/9/5）、光の色かぶせ（8/4/2）、星明かりの縁の粒、地面のきらめき密度、遠景の星（low で無し）、遠景の空を半解像度で1枚にまとめる（mid/low）、流れ星のグラデ、衝撃波の太い光、浮き文字の上限、暗闇の中の目の数。
+- 段階に関係なく常に軽くしたもの：全画面の色かぶせ（ビネット・時間停止のもや・低HP・フラッシュ）を半解像度の暗闇レイヤーにまとめて描く（source-over は結合則が成り立つので見た目は同じ）。花びら・羽はキャッシュしたスプライトで描く。星明かりの色かぶせはキャッシュしたスプライト。地面チャンクは視界の外周を1フレーム1枚ずつ先に作る（新しい地面に入ったときの引っかかり対策）。
+- 性能テスト：`node tests/perf.mjs [秒=6] [CPU減速=4] [auto|high|mid|low]`（390×844・DPR3・CPU 4倍減速、悪夢 300 体＋演出を強制）。`HOOK=1` で `resolutionScale` を描画解像度に反映した場合をまねる。`PRECISE=1` で描画区間ごとのラスタ時間を測る。
 
 ### `src/audio.js`
 ```
-export class AudioManager { init(); play(name); startMusic(); stopMusic(); setMuted(b); toggleMute(); setTimeScale(s) }
+export class AudioManager {
+  init()                       // ユーザー操作の中で呼ぶ（iOS の音の解錠）
+  play(name); startMusic(); stopMusic(); setTimeScale(s)
+  setIntensity(v)              // 任意：0..1 の無双の盛り上がり（例：combo.count / 150）。無くても効果音の頻度から自動で推定
+  // 音量（設定画面用）
+  setVolume(v)  / volume        // 全体 0..1（既定 0.8）
+  setMusicVolume(v) / musicVolume   // BGM 0..1（既定 0.8）
+  setSfxVolume(v) / sfxVolume       // 効果音 0..1（既定 0.9）
+  setMuted(b); toggleMute(); muted  // muted は読み書きできる（audio.muted = true でもよい）
+  suspend(); resume()          // 普段は不要：visibilitychange / pagehide / pageshow で自動
+}
 // name: 'slash'|'hit'|'enemyDie'|'shard'|'explode'|'pickup'|'levelup'|'hurt'|'combo'|'bossSpawn'|'bossDie'|'victory'|'gameover'|'select'|'noCharge'
 ```
+- 音量・ミュートの保存は設定画面側（save.js）が行い、起動時に `setVolume` / `setMuted` を呼ぶ。audio.js 自身は保存しない。
+- **BGM**：3/4 拍子の星空の子守歌（F のペンタトニック、オルゴール＋パッド＋ベース、A/B 各 8 小節）。時間が止まると遅く・こもり・音程がたるみ、静止のドローンが鳴る。
+  - 無双で盛り上がる：撃破・突進・爆発の頻度から「熱」を計算（時間停止中は冷めにくい）。熱に応じてハープのアルペジオ → ワルツの柔らかいキック＋シェイカー → 3度上の煌めく対旋律、テンポ最大 +10%、パッドが明るくなる。25 コンボ（`play('combo')`）で約 9 秒「覚醒」状態。
+  - ボス「夜喰い月」（`play('bossSpawn')` で次の小節から切り替え）：D マイナーの泣き顔のワルツ（16 小節、後半は涙が落ちる嘆き）、心音、2 小節ごとの低い月の鐘。`play('bossDie')` で BGM はフェードアウト。
+- **効果音**：打撃系は柔らかい飽和（ソフトクリップ）＋ローパスを通した「ざくっ」とした質感。高域は全体で少し下げ、同じ音を連打すると自動で小さくなる（疲れない）。撃破音のベルは連続撃破で音階を上っていく。発音数が多すぎるときは優先度の低い音（hit/shard/pickup 等）を省く。
+- **バックグラウンド**：タブやアプリが隠れると AudioContext を suspend、戻ると resume。iOS の割り込み（電話など）や自動停止の後は、次のタップ・キー入力で再解錠。戻ったときに BGM が溜まった音符を一気に鳴らさないよう、スケジュールを現在時刻へ送る。main.js は隠れたときにプレイ中ならポーズ画面にする（ゲームの時計が止まる）。
 
 ## 描画順（game.js）
 クリア → カメラ変換(+揺れ) → fx.drawBackground → pickups → enemies → enemyBullets → bullets → player(+drawPlayerWeapons) → fx.drawWorld → 解除 → fx.drawLighting → fx.drawScreen → ui.drawHUD → 状態別画面

@@ -46,9 +46,11 @@ export class Game {
     this.height = ih / viewScale;
     this.portrait = ih > iw;
     // `dpr` = backing-store pixels per logical px (other modules size offscreens with it)
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2) * viewScale;
-    this.canvas.width = Math.floor(iw * Math.min(window.devicePixelRatio || 1, 2));
-    this.canvas.height = Math.floor(ih * Math.min(window.devicePixelRatio || 1, 2));
+    const rk = this.fx?.resolutionScale ?? 1; // adaptive quality lowers backing resolution
+    const pr = Math.min(window.devicePixelRatio || 1, 2) * rk;
+    this.dpr = pr * viewScale;
+    this.canvas.width = Math.floor(iw * pr);
+    this.canvas.height = Math.floor(ih * pr);
   }
 
   resetWorld() {
@@ -221,6 +223,7 @@ export class Game {
   }
 
   updatePlaying(dt) {
+    this.audio.setIntensity?.(Math.min(1, (this.combo?.count || 0) / 150));
     const p = this.player;
     p.update(dt, this); // real dt; player reads this.timeScale for world-time things
 

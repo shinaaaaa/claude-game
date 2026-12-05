@@ -2384,7 +2384,7 @@ export function drawNemu(ctx, x, y, o = {}) {
   }
   ctx.rotate(rot);
   ctx.scale(facing * sx, sy);
-  if (o.lowLight) ctx.filter = 'saturate(0.7) brightness(0.9)';
+  if (o.lowLight && !(o.lowFx ?? window.__game?.fx?.lowFx)) ctx.filter = 'saturate(0.7) brightness(0.9)';
   ctx.drawImage(img, -Wd / 2, -H * footY, Wd, H);
   ctx.restore();
 }
