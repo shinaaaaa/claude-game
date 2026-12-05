@@ -1,0 +1,49 @@
+{
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "images": [
+  {
+   "index": 0,
+   "seed": 227865159,
+   "sec": 10.7
+  },
+  {
+   "index": 1,
+   "seed": 1965476587,
+   "sec": 10.7
+  },
+  {
+   "index": 2,
+   "seed": 821553835,
+   "sec": 10.8
+  },
+  {
+   "index": 3,
+   "seed": 1983331765,
+   "sec": 10.9
+  },
+  {
+   "index": 4,
+   "seed": 1525787840,
+   "sec": 10.9
+  },
+  {
+   "index": 5,
+   "seed": 1340982678,
+   "sec": 10.9
+  },
+  {
+   "index": 6,
+   "seed": 2025375832,
+   "sec": 10.9
+  },
+  {
+   "index": 7,
+   "seed": 978929226,
+   "sec": 11.0
+  }
+ ],
+ "prompt_used": "adult, mature female, 1girl, solo, adult, mature female, slender, small breasts, thick thighs, wide hips, full body, standing, white background, simple background, very long hair, wavy hair, silver hair, half-closed eyes, sleepy eyes, purple eyes, expressionless, lavender nightgown, spaghetti strap, bare shoulders, hugging pillow, barefoot, masterpiece, high score, great score, absurdres",
+ "negative_used": "nsfw, explicit, nude, nipples, pussy, penis, sex, child, loli, shota, aged down, toddler, nsfw, explicit, nude, nipples, pussy, sex, child, loli, aged down, blush, nose blush, upper body, portrait, close-up, long sleeves, turtleneck, jacket, dark clothes, scenery, detailed background, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry, fat, chubby, plump, belly, large breasts, huge breasts, cleavage, curvy",
+ "ok": true,
+ "sec_total": 87.0
+}
