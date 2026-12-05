@@ -1,8 +1,8 @@
 {
- "prompt": "1girl, solo, adult, mature female, cowboy shot, white background, very long hair, wavy hair, silver hair, crescent moon hair ornament, half-closed eyes, tsurime, purple eyes, expressionless, lavender negligee, see-through, lace trim, strap slip, bare shoulders, cleavage, hugging pillow, leaning forward, looking at viewer, masterpiece, high score, great score, absurdres, sensitive",
- "negative": "nsfw, explicit, nude, nipples, pussy, sex, child, loli, aged down, blush, nose blush, head out of frame, close-up, long sleeves, turtleneck, jacket, scenery, detailed background, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry",
+ "prompt": "1girl, solo, adult, mature female, cowboy shot, standing, white background, very long hair, silver hair, half-closed eyes, tsurime, purple eyes, bored, lavender negligee, see-through, lace trim, strap slip, bare shoulders, cleavage, hugging pillow, holding stuffed bunny, masterpiece, high score, great score, absurdres, sensitive",
+ "negative": "nsfw, explicit, nude, nipples, pussy, sex, child, loli, aged down, blush, nose blush, upper body, portrait, close-up, long sleeves, turtleneck, jacket, dark clothes, scenery, detailed background, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry",
  "count": 4,
- "cfg": 6.5,
+ "cfg": 7,
  "width": 832,
  "height": 1216,
  "steps": 28
