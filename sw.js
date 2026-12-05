@@ -1,10 +1,10 @@
 // Offline support: cache every game file; serve from cache, refresh in the background.
-const CACHE = 'nemu-v1';
+const CACHE = 'nemu-v2';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './src/main.js', './src/game.js', './src/input.js', './src/util.js', './src/player.js', './src/weapons.js',
   './src/enemies.js', './src/pickups.js', './src/upgrades.js', './src/ui.js', './src/fx.js', './src/audio.js',
-  './src/characters.js',
+  './src/characters.js', './assets/nemu/manifest.json',
 ];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

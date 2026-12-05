@@ -817,7 +817,7 @@ function headT(ctx, st) {
   ctx.translate(HEADO[0], HEADO[1]);
 }
 
-export function drawNemuPortrait(ctx, x, y, h, expression = 'sleepy', t = 0) {
+export function drawNemuPortraitVector(ctx, x, y, h, expression = 'sleepy', t = 0) {
   const ex = PEX[expression] || PEX.sleepy;
   const u = h / 100;
   const st = poseOf(ex, t);
@@ -2302,4 +2302,45 @@ export function sayLine(game, key) {
   const expression = LINE_EXPR_OVERRIDE[text] || LINE_EXPR[key] || 'smile';
   game.ui?.say?.('nemu', text, expression);
   return text;
+}
+
+
+// ---------------------------------------------------------------------------
+// Illustrated portraits (optional). If assets/nemu/manifest.json exists (made by
+// colab/nemu_portraits.ipynb), those PNGs are used for drawNemuPortrait; any
+// missing expression falls back to the vector drawing above.
+// manifest: { expressions: { smile: { file, w, h, faceY? }, ... } }
+//   faceY (optional) = face centre height from the feet as a fraction of h.
+const VECTOR_FACE_Y = 0.89;
+const portraitImages = {};
+export const portraitArt = { loaded: false, expressions: portraitImages };
+(async () => {
+  try {
+    if (typeof fetch === 'undefined' || typeof Image === 'undefined') return;
+    const base = new URL('../assets/nemu/', import.meta.url);
+    const res = await fetch(new URL('manifest.json', base));
+    if (!res.ok) return;
+    const man = await res.json();
+    for (const [name, e] of Object.entries(man.expressions || {})) {
+      const img = new Image();
+      img.onload = () => { portraitImages[name] = { img, faceY: e.faceY ?? VECTOR_FACE_Y }; portraitArt.loaded = true; };
+      img.src = new URL(e.file, base).href;
+    }
+  } catch { /* no illustrated art: keep the vector portrait */ }
+})();
+
+export function drawNemuPortrait(ctx, x, y, h, expression = 'sleepy', t = 0) {
+  const art = portraitImages[expression] || (portraitArt.loaded && portraitImages.smile);
+  if (!art) return drawNemuPortraitVector(ctx, x, y, h, expression, t);
+  const { img, faceY } = art;
+  // Scale so the face sits where the vector portrait's face would (callers frame the face at ~0.89h).
+  const k = VECTOR_FACE_Y / faceY;
+  const dh = h * k, dw = dh * (img.naturalWidth / img.naturalHeight);
+  const breathe = 1 + Math.sin(t * 1.6) * 0.006;
+  const sway = Math.sin(t * 0.7) * h * 0.002;
+  ctx.save();
+  ctx.translate(x + sway, y);
+  ctx.scale(1, breathe);
+  ctx.drawImage(img, -dw / 2, -dh, dw, dh);
+  ctx.restore();
 }

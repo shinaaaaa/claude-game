@@ -26,3 +26,9 @@ python3 -m http.server 8000
 - 依存なしの素の JavaScript + Canvas 2D / WebAudio（絵も音もすべてコードで生成）
 - 設計: [DESIGN.md](DESIGN.md)
 - スモークテスト: `node tests/smoke.mjs [秒] [スクショ.png]`（Playwright が必要）
+
+## ネムの立ち絵（画像生成）
+`colab/nemu_portraits.ipynb` を Google Colab（T4 GPU）で開き、上から順に実行すると、ネムの立ち絵（7表情・背景透過）を生成して `nemu-art` ブランチにプッシュします。
+ゲームは `assets/nemu/manifest.json` に画像が登録されていればそれを使い、無ければプログラム描画の立ち絵を使います。
+
+[Colab で開く](https://colab.research.google.com/github/shinaaaaa/claude-game/blob/main/colab/nemu_portraits.ipynb)
