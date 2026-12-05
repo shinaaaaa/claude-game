@@ -1,5 +1,6 @@
 // 進行/UI：HUD・各画面・吹き出し・カットイン（すべて画面座標 / Canvas 2D）
-import { drawNemuPortrait, drawMofu, LINES } from './characters.js';
+import { drawNemuPortrait, drawMofu, LINES, portraitArt } from './characters.js';
+import { loadSave, MEMORIES, markSeen, hasUnseen } from './save.js';
 import { RARITY, getUpgrade } from './upgrades.js';
 import { input } from './input.js';
 
@@ -222,6 +223,26 @@ function drawUpgradeIcon(ctx, u, x, y, R, t = 0, opts = {}) {
   ctx.restore();
 }
 
+function hit(r, x, y, pad = 0) {
+  return !!r && x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad;
+}
+function drawSpeaker(ctx, x, y, s, muted) {
+  ctx.save();
+  ctx.fillStyle = muted ? '#a99cc8' : '#f4eeff'; ctx.strokeStyle = ctx.fillStyle;
+  ctx.beginPath();
+  ctx.moveTo(x - s, y - s * 0.38); ctx.lineTo(x - s * 0.45, y - s * 0.38); ctx.lineTo(x + s * 0.15, y - s * 0.9);
+  ctx.lineTo(x + s * 0.15, y + s * 0.9); ctx.lineTo(x - s * 0.45, y + s * 0.38); ctx.lineTo(x - s, y + s * 0.38); ctx.closePath(); ctx.fill();
+  ctx.lineWidth = 1.8; ctx.lineCap = 'round';
+  if (muted) {
+    ctx.beginPath(); ctx.moveTo(x + s * 0.45, y - s * 0.4); ctx.lineTo(x + s * 1.1, y + s * 0.4);
+    ctx.moveTo(x + s * 1.1, y - s * 0.4); ctx.lineTo(x + s * 0.45, y + s * 0.4); ctx.stroke();
+  } else {
+    ctx.beginPath(); ctx.arc(x + s * 0.2, y, s * 0.55, -0.9, 0.9); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + s * 0.2, y, s * 0.95, -0.9, 0.9); ctx.stroke();
+  }
+  ctx.restore();
+}
+
 // ---- UI ---------------------------------------------------------------------
 export class UI {
   constructor(game) {
@@ -240,6 +261,13 @@ export class UI {
     this.bossBanner = 0;
     this.hadBoss = false;
     this.newUp = null;
+    // タイトル／おもいで／結果画面のボタン
+    this.titleBtns = {};
+    this.titleFocus = 0;
+    this.kbNav = false;
+    this.endBtns = {};
+    this.gal = { sel: 0, rects: [], back: null, t: 0, selT: 0 };
+    this.thumbCache = new Map();
     // タイトル用の星と星屑
     this.stars = Array.from({ length: 170 }, () => ({ x: Math.random(), y: Math.random() * 0.85, s: Math.random() ** 2 * 2.2 + 0.4, p: Math.random() * TAU, sp: 0.6 + Math.random() * 2 }));
     this.dust = Array.from({ length: 46 }, () => this.newDust(true));
@@ -293,9 +321,11 @@ export class UI {
         this.bubble = null; this.cut = null; this.lightShown = null; this.hadBoss = false; this.newUp = null; this.prevCombo = 0;
         this.say('nemu', pick(LINES?.start, 'ねむい…けど、がんばる…'), 'sleepy', 3);
       }
-      if (s === 'gameover') { this.end = { t: 0, line: pick(LINES?.gameover, 'ふぇ…') }; this.cut = null; this.bubble = null; }
-      if (s === 'victory') { this.end = { t: 0, line: pick(LINES?.victory, 'あさだ…') }; this.cut = null; this.bubble = null; }
+      if (s === 'gameover' || s === 'victory') { this.end = this.makeEnd(s === 'victory'); this.cut = null; this.bubble = null; }
+      if (s === 'gallery') this.openGallery();
+      if (s === 'title') { this.titleFocus = 0; }
     }
+    if ((s === 'gameover' || s === 'victory') && g.lastResult && this.end.res !== g.lastResult) this.end = this.makeEnd(s === 'victory');
     if (s === 'levelup' && this.lvl.key !== g.pendingUpgrades) {
       this.lvl = { t: 0, key: g.pendingUpgrades, expr: pick(['happy', 'smile', 'pout', 'happy']), line: pick(LINES?.levelup, 'えへへ…') };
     }
@@ -328,7 +358,8 @@ export class UI {
     }
     this.bossBanner = Math.max(0, this.bossBanner - dt);
 
-    if (s === 'title') {
+    this.gal.t += dt; this.gal.selT += dt;
+    if (s === 'title' || s === 'gallery') {
       for (const d of this.dust) {
         d.y -= d.vy * dt; d.sway += dt;
         if (d.y < -0.05) Object.assign(d, this.newDust());
@@ -901,27 +932,297 @@ export class UI {
     });
     ctx.restore();
 
+    // これまでのきろく（コンパクト）
+    const sv = loadSave();
+    if (sv.runs > 0) {
+      const segs = [`${fmt(sv.bestTime)}`, `${sv.bestKills}体`, `${sv.bestCombo}コンボ`];
+      if (sv.victories > 0) segs.push(`夜明け ${sv.victories}回`);
+      const text = segs.join('  ・  ');
+      ctx.save();
+      ctx.font = font(13, 800);
+      const lw = ctx.measureText('きろく').width, tw2 = ctx.measureText(text).width;
+      const rw = Math.min(pw, lw + tw2 + 48), rh = 26, ry = py2 - (port ? 22 : 20) - rh / 2;
+      ctx.fillStyle = 'rgba(28,22,64,0.6)'; rr(ctx, cx - rw / 2, ry, rw, rh, 13); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,217,138,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      const x0 = cx - (lw + tw2 + 16) / 2;
+      ctx.fillStyle = C.gold; ctx.fillText('きろく', x0, ry + rh / 2 + 1);
+      ctx.fillStyle = '#ece4ff'; ctx.fillText(text, x0 + lw + 16, ry + rh / 2 + 1, rw - lw - 40);
+      ctx.restore();
+    }
+
     // はじめる
-    const by = py2 + ph2 + 46;
+    const by = py2 + ph2 + (port ? 46 : 40);
     const pulse = 0.5 + 0.5 * Math.sin(t * 3);
+    const mx = input.mouse.x, my = input.mouse.y;
     ctx.save();
     ctx.font = font(20, 800);
     const label = tch ? 'タップしてはじめる' : 'クリックしてはじめる';
     const bw = ctx.measureText(label).width + 70;
+    this.titleBtns.start = { x: cx - bw / 2, y: by - 24, w: bw, h: 48 };
     ctx.shadowColor = 'rgba(255,233,168,0.8)'; ctx.shadowBlur = 10 + pulse * 16;
     const bg = ctx.createLinearGradient(0, by - 24, 0, by + 24);
     bg.addColorStop(0, '#fffaf0'); bg.addColorStop(1, '#e8dcff');
     ctx.fillStyle = bg; rr(ctx, cx - bw / 2, by - 24, bw, 48, 24); ctx.fill();
     ctx.shadowBlur = 0;
+    if (this.kbNav && this.titleFocus === 0) { ctx.strokeStyle = C.gold; ctx.lineWidth = 3; ctx.stroke(); }
     ctx.fillStyle = C.ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(label, cx, by + 1);
     sparkle(ctx, cx - bw / 2 + 22, by, 6 + pulse * 2, '#c9a8ff');
     sparkle(ctx, cx + bw / 2 - 22, by, 6 + (1 - pulse) * 2, '#c9a8ff');
     ctx.restore();
 
+    // おもいで・おと
+    const muted = !!this.game.audio?.muted;
+    const nUn = MEMORIES.filter((m) => sv.unlocked[m.id]).length;
+    const sh2 = 40, sy = by + 34 + 12;
+    ctx.save();
+    ctx.font = font(15, 800);
+    const lg = `おもいで ${nUn}/${MEMORIES.length}`, ls = muted ? 'おと：オフ' : 'おと：オン';
+    const wg = ctx.measureText(lg).width + 56, ws = ctx.measureText(ls).width + 56, gap = 14;
+    const gx = cx - (wg + gap + ws) / 2, sx2 = gx + wg + gap;
+    this.titleBtns.gallery = { x: gx, y: sy, w: wg, h: sh2 };
+    this.titleBtns.sound = { x: sx2, y: sy, w: ws, h: sh2 };
+    const hov = (r) => !tch && hit(r, mx, my);
+    this.drawPill(ctx, this.titleBtns.gallery, lg, { focus: (this.kbNav && this.titleFocus === 1) || hov(this.titleBtns.gallery), dot: hasUnseen() });
+    drawUpgradeIcon(ctx, { icon: 'heart', color: '#ffd6e4', rarity: 'common' }, gx + 22, sy + sh2 / 2, 9.5, t);
+    this.drawPill(ctx, this.titleBtns.sound, ls, { focus: (this.kbNav && this.titleFocus === 2) || hov(this.titleBtns.sound), dim: muted });
+    drawSpeaker(ctx, sx2 + 22, sy + sh2 / 2, 9, muted);
+    ctx.restore();
+
     ctx.save();
     ctx.font = font(12, 700); ctx.fillStyle = 'rgba(214,200,255,0.7)'; ctx.textAlign = 'center';
-    ctx.fillText(tch ? '右上の ‖ で ひとやすみできるよ' : 'P / Esc：ひとやすみ　　M：おとのオン・オフ', cx, Math.min(H - 16, by + 52));
+    ctx.fillText(tch ? '右上の ‖ で ひとやすみできるよ' : 'P / Esc：ひとやすみ　　M：おと　　G：おもいで　　←→：えらぶ', cx, Math.min(H - 14, sy + sh2 + 24));
+    ctx.restore();
+  }
+
+  /** 小さめのボタン（タイトル・おもいで・結果画面） */
+  drawPill(ctx, r, label, o = {}) {
+    ctx.save();
+    ctx.fillStyle = o.light ? 'rgba(255,252,255,0.78)' : (o.focus ? 'rgba(70,56,140,0.85)' : 'rgba(28,22,64,0.72)');
+    rr(ctx, r.x, r.y, r.w, r.h, r.h / 2); ctx.fill();
+    ctx.strokeStyle = o.focus ? C.gold : (o.light ? 'rgba(185,162,238,0.7)' : 'rgba(214,200,255,0.55)');
+    ctx.lineWidth = o.focus ? 2.5 : 1.5; ctx.stroke();
+    ctx.font = font(o.size || 15, 800);
+    ctx.fillStyle = o.light ? C.ink : (o.dim ? '#a99cc8' : '#f4eeff');
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const off = o.noIcon ? 0 : 12;
+    ctx.fillText(label, r.x + r.w / 2 + off, r.y + r.h / 2 + 1);
+    if (o.dot) {
+      ctx.fillStyle = '#ff8fb0'; ctx.beginPath(); ctx.arc(r.x + r.w - 8, r.y + 6, 5, 0, TAU); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** タイトルの入力。'start' | 'gallery' | 'sound' | null */
+  titleAction(inp) {
+    const m = inp.mouse, B = this.titleBtns, order = ['start', 'gallery', 'sound'];
+    if (inp.wasPressed('ArrowRight', 'ArrowDown')) { this.titleFocus = (this.titleFocus + 1) % 3; this.kbNav = true; }
+    if (inp.wasPressed('ArrowLeft', 'ArrowUp')) { this.titleFocus = (this.titleFocus + 2) % 3; this.kbNav = true; }
+    if (inp.wasPressed('KeyG')) return 'gallery';
+    if (inp.wasPressed('Enter', 'Space')) return order[this.titleFocus];
+    if (m.clicked) {
+      this.kbNav = false;
+      if (hit(B.gallery, m.x, m.y, 8)) return 'gallery';
+      if (hit(B.sound, m.x, m.y, 8)) return 'sound';
+      return 'start'; // ほかの場所はどこでも「はじめる」
+    }
+    return null;
+  }
+
+  // ---- おもいで（ギャラリー） ----------------------------------------------
+  openGallery() {
+    const d = loadSave();
+    let i = MEMORIES.findIndex((mm) => d.unlocked[mm.id] && !d.seen[mm.id]);
+    if (i < 0) i = this.gal.sel || 0;
+    this.selectMemory(i);
+    this.gal.t = 0;
+  }
+  selectMemory(i) {
+    const n = MEMORIES.length;
+    i = ((i % n) + n) % n;
+    if (i !== this.gal.sel) this.gal.selT = 0;
+    this.gal.sel = i;
+    this.gal.wasNew = !!(loadSave().unlocked[MEMORIES[i].id] && !loadSave().seen[MEMORIES[i].id]) || (this.gal.wasNewId === MEMORIES[i].id);
+    if (this.gal.wasNew) this.gal.wasNewId = MEMORIES[i].id;
+    markSeen(MEMORIES[i].id);
+  }
+
+  /** おもいでの入力。'back' | null */
+  galleryAction(inp) {
+    const m = inp.mouse, G = this.gal, cols = G.cols || 4, n = MEMORIES.length;
+    if (inp.wasPressed('Escape', 'Backspace', 'KeyG', 'KeyQ')) return 'back';
+    if (inp.wasPressed('ArrowRight', 'KeyD')) this.selectMemory(G.sel + 1);
+    if (inp.wasPressed('ArrowLeft', 'KeyA')) this.selectMemory(G.sel - 1);
+    if (inp.wasPressed('ArrowDown', 'KeyS')) this.selectMemory(Math.min(n - 1, G.sel + cols));
+    if (inp.wasPressed('ArrowUp', 'KeyW')) this.selectMemory(Math.max(0, G.sel - cols));
+    if (m.clicked) {
+      if (hit(G.back, m.x, m.y, 8)) return 'back';
+      G.rects.forEach((r, i) => { if (hit(r, m.x, m.y, 4)) this.selectMemory(i); });
+    }
+    return null;
+  }
+
+  /** 立ち絵を静止画で offscreen に描いてキャッシュ（mode: 'bust' 顔まわり / 'full' 全身）。locked はシルエット */
+  portraitImage(id, w, h, mode, locked) {
+    if (typeof document === 'undefined') return null;
+    const dpr = this.game.dpr || 1;
+    const key = `${id}|${mode}|${locked ? 1 : 0}|${Math.round(w)}x${Math.round(h)}|${dpr.toFixed(2)}|${Object.keys(portraitArt?.expressions || {}).length}`;
+    let cv = this.thumbCache.get(key);
+    if (cv) return cv;
+    if (this.thumbCache.size > 40) this.thumbCache.clear();
+    cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.ceil(w * dpr)); cv.height = Math.max(1, Math.ceil(h * dpr));
+    const c = cv.getContext('2d');
+    c.scale(dpr, dpr);
+    try {
+      if (mode === 'bust') { const hp = h * 2.7; drawNemuPortrait(c, w / 2, h * 0.5 + hp * 0.89, hp, id, 0.3); }
+      else drawNemuPortrait(c, w / 2, h, h, id, 0.3);
+    } catch { /* noop */ }
+    if (locked) {
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      c.globalCompositeOperation = 'source-in';
+      const g = c.createLinearGradient(0, 0, 0, cv.height);
+      g.addColorStop(0, '#4a3f86'); g.addColorStop(1, '#1d1842');
+      c.fillStyle = g; c.fillRect(0, 0, cv.width, cv.height);
+    }
+    this.thumbCache.set(key, cv);
+    return cv;
+  }
+
+  drawGallery(ctx) {
+    const W = this.W, H = this.H, t = this.t, G = this.gal;
+    const d = loadSave();
+    const n = MEMORIES.length, mem = MEMORIES[G.sel], un = !!d.unlocked[mem.id];
+    const nUn = MEMORIES.filter((m) => d.unlocked[m.id]).length;
+    const port = this.portrait, tch = this.touch || port;
+    this.drawNightSky(ctx);
+
+    // レイアウト
+    let L;
+    if (port) {
+      const ph = H * 0.5, feet = H * 0.6;
+      const gw = W - 40, cols = 4, gap = 10, cw = (gw - gap * (cols - 1)) / cols, ch = Math.min(cw * 1.12, (H - (feet + 140) - 70) / 2 - gap);
+      L = { px: W / 2, feet, ph, hx: W / 2, hy: 62, capX: 20, capY: feet + 10, capW: gw, capH: 118, gx: 20, gy: feet + 142, cols, gap, cw, ch, hintY: H - 18 };
+    } else {
+      const colW = Math.min(640, W * 0.52), colX = W - colW - Math.max(24, W * 0.04);
+      const cols = 4, gap = 12, cw = (colW - gap * (cols - 1)) / cols, ch = Math.min(cw * 1.12, (H * 0.6 - 20) / 2);
+      const gy = H * 0.17;
+      L = { px: Math.max(colX * 0.5, H * 0.3), feet: H * 1.0, ph: H * 0.92, hx: colX + colW / 2, hy: H * 0.085, capX: colX, capY: gy + ch * 2 + gap + 16, capW: colW, capH: 118,
+        gx: colX, gy, cols, gap, cw, ch, hintY: H - 18 };
+    }
+    G.cols = L.cols;
+
+    // 大きな立ち絵（選択中）
+    const k = easeOutCubic(G.selT / 0.35);
+    ctx.save();
+    const glow = ctx.createRadialGradient(L.px, L.feet - L.ph * 0.6, 10, L.px, L.feet - L.ph * 0.6, L.ph * 0.6);
+    glow.addColorStop(0, un ? 'rgba(203,184,240,0.35)' : 'rgba(120,100,200,0.18)'); glow.addColorStop(1, 'rgba(203,184,240,0)');
+    ctx.fillStyle = glow; ctx.fillRect(L.px - L.ph, L.feet - L.ph * 1.2, L.ph * 2, L.ph * 1.3);
+    ctx.globalAlpha = k;
+    const fy = L.feet + (1 - k) * 14;
+    if (un) {
+      try { drawNemuPortrait(ctx, L.px, fy, L.ph, mem.id, t); } catch { /* noop */ }
+    } else {
+      const fw = L.ph * 0.7, img = this.portraitImage(mem.id, fw, L.ph, 'full', true);
+      if (img) { ctx.globalAlpha = k * 0.85; ctx.drawImage(img, L.px - fw / 2, fy - L.ph, fw, L.ph); }
+      ctx.globalAlpha = k;
+      ctx.font = font(Math.min(120, L.ph * 0.16), 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      outlined(ctx, '？', L.px, fy - L.ph * 0.6 + Math.sin(t * 2) * 6, 'rgba(236,228,255,0.85)', 'rgba(40,30,90,0.8)', 6);
+    }
+    ctx.restore();
+    this.drawDust(ctx);
+    if (port) {
+      const sh = ctx.createLinearGradient(0, L.feet - 60, 0, H);
+      sh.addColorStop(0, 'rgba(11,10,31,0)'); sh.addColorStop(0.25, 'rgba(11,10,31,0.6)'); sh.addColorStop(1, 'rgba(11,10,31,0.75)');
+      ctx.fillStyle = sh; ctx.fillRect(0, L.feet - 60, W, H - L.feet + 60);
+    }
+
+    // 見出し
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = font(40, 900);
+    this.logoText(ctx, 'おもいで', L.hx, L.hy, 40);
+    ctx.font = font(13, 800); ctx.fillStyle = '#cbb8f0';
+    ctx.fillText(`ネムの表情  ${nUn} / ${n}`, L.hx, L.hy + 36);
+    ctx.restore();
+
+    // もどる
+    ctx.save();
+    ctx.font = font(15, 800);
+    const bw = ctx.measureText('もどる').width + 50;
+    G.back = { x: 16, y: 16, w: bw, h: 42 };
+    this.drawPill(ctx, G.back, 'もどる', { focus: !tch && hit(G.back, input.mouse.x, input.mouse.y) });
+    ctx.fillStyle = '#f4eeff'; ctx.beginPath();
+    ctx.moveTo(16 + 26, 16 + 13); ctx.lineTo(16 + 17, 16 + 21); ctx.lineTo(16 + 26, 16 + 29); ctx.lineWidth = 3; ctx.strokeStyle = '#f4eeff'; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+    ctx.restore();
+
+    // 説明パネル
+    ctx.save();
+    ctx.fillStyle = 'rgba(28,22,64,0.72)'; rr(ctx, L.capX, L.capY, L.capW, L.capH, 20); ctx.fill();
+    ctx.strokeStyle = un ? 'rgba(255,217,138,0.45)' : 'rgba(214,200,255,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    const tx = L.capX + 22;
+    ctx.font = font(20, 900); ctx.fillStyle = un ? '#fff6d8' : '#a99cc8';
+    const title = un ? `『${mem.title}』` : '『？？？』';
+    ctx.fillText(title, tx - 8, L.capY + 26);
+    if (un && G.wasNew) {
+      const tw = ctx.measureText(title).width;
+      ctx.font = font(11, 900); ctx.fillStyle = '#ff8fb0'; ctx.fillText('NEW', tx + tw, L.capY + 25);
+    }
+    ctx.font = font(12.5, 800); ctx.fillStyle = un ? '#bfe3ff' : C.gold;
+    ctx.fillText((un ? '解放ずみ：' : '解放条件：') + mem.cond, tx, L.capY + 52, L.capW - 44);
+    ctx.font = font(15, 700); ctx.fillStyle = un ? '#ece4ff' : 'rgba(214,200,255,0.55)';
+    const quote = un ? `「${mem.line}」` : '「……」';
+    wrapText(ctx, quote, L.capW - 44).slice(0, 2).forEach((ln, i) => ctx.fillText(ln, tx, L.capY + 80 + i * 22));
+    ctx.restore();
+
+    // サムネイル
+    G.rects = [];
+    MEMORIES.forEach((m, i) => {
+      const col = i % L.cols, row = Math.floor(i / L.cols);
+      const x = L.gx + col * (L.cw + L.gap), y = L.gy + row * (L.ch + L.gap);
+      const r = { x, y, w: L.cw, h: L.ch };
+      G.rects.push(r);
+      const u = !!d.unlocked[m.id], sel = i === G.sel;
+      const hov = !tch && hit(r, input.mouse.x, input.mouse.y);
+      ctx.save();
+      if (sel) { ctx.shadowColor = 'rgba(255,217,138,0.7)'; ctx.shadowBlur = 16; }
+      const bg = ctx.createLinearGradient(0, y, 0, y + L.ch);
+      bg.addColorStop(0, u ? 'rgba(70,58,140,0.85)' : 'rgba(30,24,66,0.85)'); bg.addColorStop(1, u ? 'rgba(40,32,90,0.9)' : 'rgba(18,14,44,0.9)');
+      ctx.fillStyle = bg; rr(ctx, x, y, L.cw, L.ch, 14); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.save();
+      rr(ctx, x, y, L.cw, L.ch, 14); ctx.clip();
+      const img = this.portraitImage(m.id, L.cw, L.ch, 'bust', !u);
+      if (img) { ctx.globalAlpha = u ? 1 : 0.8; ctx.drawImage(img, x, y, L.cw, L.ch); ctx.globalAlpha = 1; }
+      if (!u) {
+        ctx.font = font(L.cw * 0.3, 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(236,228,255,0.75)'; ctx.fillText('？', x + L.cw / 2, y + L.ch * 0.42);
+      }
+      // 名前帯
+      const lg = ctx.createLinearGradient(0, y + L.ch - 30, 0, y + L.ch);
+      lg.addColorStop(0, 'rgba(16,12,40,0)'); lg.addColorStop(1, 'rgba(16,12,40,0.85)');
+      ctx.fillStyle = lg; ctx.fillRect(x, y + L.ch - 30, L.cw, 30);
+      ctx.font = font(12, 800); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = u ? '#fbf7ff' : '#8f84b8';
+      ctx.fillText(u ? m.title : '？？？', x + L.cw / 2, y + L.ch - 12, L.cw - 10);
+      ctx.restore();
+      rr(ctx, x, y, L.cw, L.ch, 14);
+      ctx.strokeStyle = sel ? C.gold : hov ? 'rgba(255,246,216,0.8)' : 'rgba(214,200,255,0.35)';
+      ctx.lineWidth = sel ? 2.5 : 1.2; ctx.stroke();
+      if (u && !d.seen[m.id]) {
+        ctx.fillStyle = '#ff8fb0'; rr(ctx, x + L.cw - 40, y + 6, 34, 16, 8); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = font(10, 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('NEW', x + L.cw - 23, y + 14.5);
+      }
+      ctx.restore();
+    });
+
+    ctx.save();
+    ctx.font = font(12, 700); ctx.fillStyle = 'rgba(214,200,255,0.7)'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const hint = tch ? 'タップで えらぶ' : 'クリック / 矢印キーで えらぶ　　Esc：もどる';
+    ctx.fillText(hint, port ? W / 2 : L.capX + L.capW / 2, L.hintY);
     ctx.restore();
   }
 
@@ -1256,34 +1557,100 @@ export class UI {
     ctx.restore();
   }
 
+  // ---- 結果画面のセリフと入力 -----------------------------------------------
+  makeEnd(victory) {
+    const g = this.game, r = g.lastResult || {};
+    let key, expr;
+    if (victory) { key = r.firstVictory ? 'firstVictory' : r.anyRecord ? 'newRecord' : 'victory'; expr = 'happy'; }
+    else if (r.anyRecord) { key = 'newRecord'; expr = 'smile'; }
+    else if (g.stats?.bossSpawned) { key = 'nearBoss'; expr = 'pout'; }
+    else if ((g.time ?? 0) < 60) { key = 'shortRun'; expr = 'sleepy'; }
+    else if (r.unlocks?.length) { key = 'memory'; expr = 'smile'; }
+    else { key = 'gameover'; expr = 'teary'; }
+    const line = pick(LINES?.[key], pick(LINES?.[victory ? 'victory' : 'gameover'], '…'));
+    return { t: 0, line, expr, res: r };
+  }
+
+  /** 結果画面の入力。'retry' | 'title' | null */
+  endAction(inp) {
+    const m = inp.mouse;
+    if (inp.wasPressed('Escape', 'KeyT')) return 'title';
+    if (inp.wasPressed('Enter', 'Space')) return 'retry';
+    if (m.clicked) return hit(this.endBtns.title, m.x, m.y, 8) ? 'title' : 'retry';
+    return null;
+  }
+
+  /** 新しく増えたおもいでのお知らせ（高さを返す） */
+  drawUnlockBanner(ctx, cx, y, w, a, light) {
+    const ids = this.end.res?.unlocks || [];
+    if (!ids.length || a <= 0) return 0;
+    const names = ids.map((id) => MEMORIES.find((m) => m.id === id)?.title).filter(Boolean);
+    const text = `おもいでが ふえた：『${names[0]}』${names.length > 1 ? ` ほか${names.length - 1}つ` : ''}`;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.font = font(14, 800);
+    const bw = Math.min(w, ctx.measureText(text).width + 64), h = 34;
+    const pulse = 0.5 + 0.5 * Math.sin(this.t * 3);
+    ctx.shadowColor = 'rgba(255,143,176,0.6)'; ctx.shadowBlur = 6 + pulse * 8;
+    ctx.fillStyle = light ? 'rgba(255,240,246,0.92)' : 'rgba(90,50,110,0.85)';
+    rr(ctx, cx - bw / 2, y, bw, h, h / 2); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(255,170,200,0.8)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#ff8fb0'; heartPath(ctx, cx - bw / 2 + 22, y + h / 2 - 1, 7); ctx.fill();
+    ctx.fillStyle = light ? C.ink : '#fff0f6'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, cx + 8, y + h / 2 + 1, bw - 50);
+    ctx.restore();
+    return h + 12;
+  }
+
   // ---- 統計とビルド ---------------------------------------------------------
-  drawResults(ctx, cx, y, w, alpha, withStats = true, light = false) {
+  drawResults(ctx, cx, y, w, alpha, withStats = true, light = false, rec = null) {
     const g = this.game;
     const list = this.buildList();
     ctx.save();
     ctx.globalAlpha = alpha;
     const ink = light ? C.ink : '#ece4ff', sub = light ? '#7a68aa' : '#cbb8f0';
     let yy = y;
-    const panelH = (withStats ? 92 : 0) + 40 + Math.max(1, Math.ceil(list.length / 2)) * 26 + 16;
+    const best = rec ? loadSave() : null;
+    const panelH = (withStats ? (rec ? 108 : 92) : 0) + 40 + Math.max(1, Math.ceil(list.length / 2)) * 26 + 16;
     ctx.fillStyle = light ? 'rgba(255,252,255,0.65)' : 'rgba(28,22,64,0.55)';
     rr(ctx, cx - w / 2, yy, w, panelH, 24); ctx.fill();
     ctx.strokeStyle = light ? 'rgba(255,255,255,0.9)' : 'rgba(214,200,255,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
     yy += 18;
     if (withStats) {
       const items = [
-        ['がんばった時間', fmt(g.time ?? 0)],
-        ['レベル', `Lv ${g.stats.level}`],
-        ['はらった悪夢', `${g.stats.kills}`],
-        ['最大コンボ', `${g.stats.maxCombo ?? 0}`],
+        ['がんばった時間', fmt(g.time ?? 0), 'time', best && fmt(best.bestTime)],
+        ['レベル', `Lv ${g.stats.level}`, null, best && `Lv ${best.bestLevel}`],
+        ['はらった悪夢', `${g.stats.kills}`, 'kills', best && `${best.bestKills}`],
+        ['最大コンボ', `${g.stats.maxCombo ?? 0}`, 'combo', best && `${best.bestCombo}`],
       ];
       const cw = (w - 32) / 4;
-      items.forEach(([k, v], i) => {
+      items.forEach(([k, v, rk, b], i) => {
         const x = cx - w / 2 + 16 + cw * i + cw / 2;
+        const isNew = !!(rec && rk && rec.newRecords?.[rk]);
         ctx.textAlign = 'center'; ctx.textBaseline = 'top';
-        ctx.font = font(11.5, 700); ctx.fillStyle = sub; ctx.fillText(k, x, yy);
-        ctx.font = font(24, 900); ctx.fillStyle = ink; ctx.fillText(v, x, yy + 20);
+        ctx.font = font(11.5, 700); ctx.fillStyle = sub; ctx.fillText(k, x, yy, cw - 4);
+        ctx.font = font(24, 900);
+        if (isNew) {
+          ctx.save();
+          ctx.shadowColor = 'rgba(255,217,138,0.9)'; ctx.shadowBlur = 10 + 6 * Math.sin(this.t * 4);
+          ctx.fillStyle = light ? '#c48a1c' : C.gold; ctx.fillText(v, x, yy + 20);
+          ctx.restore();
+          // NEW! ベスト更新（ピンクの札）
+          ctx.save();
+          ctx.font = font(10.5, 900);
+          const lbl = 'NEW! ベスト更新', lw2 = Math.min(cw - 6, ctx.measureText(lbl).width + 14);
+          const sc = 1 + 0.06 * Math.sin(this.t * 5);
+          ctx.translate(x, yy + 56); ctx.scale(sc, sc);
+          ctx.fillStyle = '#ff8fb0'; rr(ctx, -lw2 / 2, -8, lw2, 16, 8); ctx.fill();
+          ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(lbl, 0, 0.5, lw2 - 8);
+          ctx.restore();
+        } else {
+          ctx.fillStyle = ink; ctx.fillText(v, x, yy + 20);
+          if (rec && b) { ctx.font = font(11, 700); ctx.fillStyle = sub; ctx.fillText(`ベスト ${b}`, x, yy + 50, cw - 4); }
+        }
       });
-      yy += 66;
+      yy += rec ? 82 : 66;
       ctx.strokeStyle = light ? 'rgba(185,162,238,0.4)' : 'rgba(214,200,255,0.2)'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(cx - w / 2 + 24, yy); ctx.lineTo(cx + w / 2 - 24, yy); ctx.stroke();
       yy += 10;
@@ -1311,19 +1678,35 @@ export class UI {
 
   drawEndPrompt(ctx, x, y, light) {
     const g = this.game;
+    this.endBtns = {};
     if ((g.endTimer ?? 0) < 0.8) return;
     const pulse = 0.5 + 0.5 * Math.sin(this.t * 3);
+    const tch = this.touch || this.portrait;
     ctx.save();
     ctx.globalAlpha = clamp(((g.endTimer ?? 0) - 0.8) / 0.4, 0, 1);
     ctx.font = font(18, 800);
-    const label = this.touch || this.portrait ? 'タップでもういちど' : 'クリックでもういちど';
+    const label = 'もういちど';
     const bw = ctx.measureText(label).width + 64;
+    ctx.font = font(15, 800);
+    const tl = 'タイトルへ', tw = ctx.measureText(tl).width + 40, gap = 14;
+    const x0 = x - (bw + gap + tw) / 2;
+    ctx.font = font(18, 800);
     ctx.shadowColor = light ? 'rgba(255,200,150,0.8)' : 'rgba(203,184,240,0.8)'; ctx.shadowBlur = 8 + pulse * 14;
     ctx.fillStyle = light ? '#fffaf0' : '#f4eeff';
-    rr(ctx, x - bw / 2, y - 22, bw, 44, 22); ctx.fill();
+    rr(ctx, x0, y - 22, bw, 44, 22); ctx.fill();
     ctx.shadowBlur = 0;
     ctx.fillStyle = C.ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(label, x, y + 1);
+    ctx.fillText(label, x0 + bw / 2, y + 1);
+    sparkle(ctx, x0 + 20, y, 5 + pulse * 2, '#c9a8ff');
+    this.endBtns.retry = { x: x0, y: y - 22, w: bw, h: 44 };
+    this.endBtns.title = { x: x0 + bw + gap, y: y - 19, w: tw, h: 38 };
+    const hov = !tch && hit(this.endBtns.title, input.mouse.x, input.mouse.y);
+    this.drawPill(ctx, this.endBtns.title, tl, { light, focus: hov, noIcon: true });
+    if (!tch && y + 36 < this.H) {
+      ctx.font = font(11.5, 700); ctx.fillStyle = light ? 'rgba(74,58,120,0.75)' : 'rgba(214,200,255,0.7)';
+      ctx.textAlign = 'center';
+      ctx.fillText('Enter / クリック：もういちど　　Esc：タイトルへ', x, y + 38);
+    }
     ctx.restore();
   }
 
@@ -1332,12 +1715,16 @@ export class UI {
     ctx.save();
     ctx.globalAlpha = a;
     ctx.font = font(17, 800);
-    const tw = Math.min(ctx.measureText(text).width, this.W * 0.4) + 36;
+    const maxW = this.portrait ? this.W * 0.8 : Math.max(260, this.W * 0.3);
+    const lines = wrapText(ctx, text, maxW);
+    const tw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 36;
+    const lh = 24, h = lines.length * lh + 20;
+    const bx = clamp(x - tw / 2, 8, this.W - tw - 8);
     ctx.fillStyle = 'rgba(252,249,255,0.95)'; ctx.shadowColor = 'rgba(180,160,255,0.5)'; ctx.shadowBlur = 14;
-    rr(ctx, x - tw / 2, y - 22, tw, 44, 22); ctx.fill(); ctx.shadowBlur = 0;
+    rr(ctx, bx, y + 22 - h, tw, h, Math.min(22, h / 2)); ctx.fill(); ctx.shadowBlur = 0;
     ctx.beginPath(); ctx.moveTo(x + tw * 0.15, y + 20); ctx.lineTo(x + tw * 0.25, y + 36); ctx.lineTo(x + tw * 0.3, y + 20); ctx.fill();
     ctx.fillStyle = C.ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y + 1, tw - 24);
+    lines.forEach((l, i) => ctx.fillText(l, bx + tw / 2, y + 22 - h + 10 + lh * (i + 0.5) + 1));
     ctx.restore();
   }
 
@@ -1372,7 +1759,7 @@ export class UI {
     const ph = L.ph, nk = easeOutCubic((t - 0.2) / 0.8);
     ctx.save();
     ctx.globalAlpha = nk;
-    try { drawNemuPortrait(ctx, L.nx, H * 0.99 + (1 - nk) * 30, ph, 'teary', this.t); } catch { /* noop */ }
+    try { drawNemuPortrait(ctx, L.nx, H * 0.99 + (1 - nk) * 30, ph, this.end.expr || 'teary', this.t); } catch { /* noop */ }
     ctx.restore();
 
     const cx = L.cx;
@@ -1385,8 +1772,9 @@ export class UI {
     ctx.font = font(14, 700); ctx.fillStyle = '#cbb8f0';
     ctx.fillText('星明かりが消えて、夢がほどけてしまった', cx, L.titleY + fs * 0.85);
     ctx.globalAlpha = 1;
-    const pH = this.drawResults(ctx, cx, L.resY, L.resW, clamp((t - 0.6) / 0.5, 0, 1), true);
-    this.drawEndPrompt(ctx, cx, Math.min(H - 36, L.resY + pH + 44), false);
+    const pH = this.drawResults(ctx, cx, L.resY, L.resW, clamp((t - 0.6) / 0.5, 0, 1), true, false, this.end.res);
+    const uH = this.drawUnlockBanner(ctx, cx, L.resY + pH + 14, L.resW, clamp((t - 1.0) / 0.4, 0, 1), false);
+    this.drawEndPrompt(ctx, cx, Math.min(H - 48, L.resY + pH + uH + 44), false);
     this.drawLineBubble(ctx, this.end.line, L.bx, L.by, clamp((t - 0.9) / 0.4, 0, 1));
     ctx.restore();
   }
@@ -1442,8 +1830,9 @@ export class UI {
     this.logoText(ctx, 'おはよう、ネム。', cx, vy + fs * 0.9, fs * 0.45);
     for (let i = 0; i < 4; i++) sparkle(ctx, cx - fs * 2 + i * fs * 1.33, vy - fs * 0.7 + Math.sin(this.t * 2 + i) * 5, 6, '#fffaf0', 0.5 + 0.5 * Math.sin(this.t * 4 + i));
     ctx.globalAlpha = 1;
-    const pH = this.drawResults(ctx, cx, L.resY, L.resW, clamp((t - 0.8) / 0.5, 0, 1), true, true);
-    this.drawEndPrompt(ctx, cx, Math.min(H - 36, L.resY + pH + 44), true);
+    const pH = this.drawResults(ctx, cx, L.resY, L.resW, clamp((t - 0.8) / 0.5, 0, 1), true, true, this.end.res);
+    const uH = this.drawUnlockBanner(ctx, cx, L.resY + pH + 14, L.resW, clamp((t - 1.2) / 0.4, 0, 1), true);
+    this.drawEndPrompt(ctx, cx, Math.min(H - 48, L.resY + pH + uH + 44), true);
     this.drawLineBubble(ctx, this.end.line, L.bx, L.by, clamp((t - 1.1) / 0.4, 0, 1));
     ctx.restore();
   }

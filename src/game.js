@@ -8,6 +8,7 @@ import { UI } from './ui.js';
 import { dropFromEnemy } from './pickups.js';
 import { onKill } from './weapons.js';
 import { rollUpgrades, applyUpgrade } from './upgrades.js';
+import { loadSave, recordRun, setMutedSetting } from './save.js';
 
 export const BOSS_TIME = 300; // world-seconds until the boss appears
 export const MIN_TIME_SCALE = 0.04;
@@ -20,6 +21,9 @@ export class Game {
     this.input = input;
     this.fx = new FX();
     this.audio = new AudioManager();
+    this.save = loadSave();
+    this.audio.setMuted(this.save.muted);
+    this.lastResult = null;
     this.ui = new UI(this);
     this.state = 'title';
     this.camera = { x: 0, y: 0 };
@@ -76,6 +80,8 @@ export class Game {
     this.audio.play('select');
     this.audio.startMusic();
   }
+
+  toggleSound() { setMutedSetting(this.audio.toggleMute()); }
 
   worldToScreen(x, y) { return { x: x - this.camera.x + this.width / 2, y: y - this.camera.y + this.height / 2 }; }
   screenToWorld(x, y) { return { x: x + this.camera.x - this.width / 2, y: y + this.camera.y - this.height / 2 }; }
@@ -145,6 +151,8 @@ export class Game {
   onPlayerDeath() {
     if (this.state !== 'playing') return;
     this.state = 'gameover';
+    this.endTimer = 0;
+    this.lastResult = recordRun(this, false);
     this.audio.stopMusic();
     this.audio.play('gameover');
     this.fx.flash('#000', 0.6);
@@ -170,11 +178,18 @@ export class Game {
     const m = input.mouse;
     this.mouseWorld = this.screenToWorld(m.x, m.y);
 
-    if (input.wasPressed('KeyM')) this.audio.toggleMute();
+    if (input.wasPressed('KeyM')) this.toggleSound();
 
     switch (this.state) {
-      case 'title':
-        if (input.wasPressed('Enter', 'Space') || m.clicked) this.start();
+      case 'title': {
+        const act = this.ui.titleAction(input); // 'start' | 'gallery' | 'sound' | null
+        if (act === 'start') this.start();
+        else if (act === 'gallery') { this.state = 'gallery'; this.audio.init(); this.audio.play('select'); }
+        else if (act === 'sound') { this.toggleSound(); this.audio.play('select'); }
+        break;
+      }
+      case 'gallery':
+        if (this.ui.galleryAction(input) === 'back') { this.state = 'title'; this.audio.play('select'); }
         break;
       case 'playing':
         if (input.wasPressed('KeyP', 'Escape')) { this.state = 'paused'; break; }
@@ -193,7 +208,11 @@ export class Game {
       case 'gameover':
       case 'victory':
         this.endTimer = (this.endTimer ?? 0) + dt;
-        if (this.endTimer > 0.8 && (input.wasPressed('Enter', 'Space') || m.clicked)) { this.endTimer = 0; this.start(); }
+        if (this.endTimer > 0.8) {
+          const act = this.ui.endAction(input); // 'retry' | 'title' | null
+          if (act === 'retry') { this.endTimer = 0; this.start(); }
+          else if (act === 'title') { this.endTimer = 0; this.state = 'title'; this.audio.play('select'); }
+        }
         break;
     }
     const fxScale = this.state === 'playing' ? Math.max(this.timeScale, 0.08) : 0.25;
@@ -239,6 +258,7 @@ export class Game {
       if (this.victoryTimer <= 0) {
         this.state = 'victory';
         this.endTimer = 0;
+        this.lastResult = recordRun(this, true);
         this.audio.stopMusic();
         this.audio.play('victory');
       }
@@ -312,7 +332,7 @@ export class Game {
     ctx.fillStyle = '#05060a';
     ctx.fillRect(0, 0, this.width, this.height);
 
-    if (this.state !== 'title') {
+    if (this.state !== 'title' && this.state !== 'gallery') {
       const sh = this.fx.getShakeOffset();
       ctx.save();
       ctx.translate(Math.round(this.width / 2 - this.camera.x + sh.x), Math.round(this.height / 2 - this.camera.y + sh.y));
@@ -338,6 +358,7 @@ export class Game {
 
     switch (this.state) {
       case 'title': this.ui.drawTitle(ctx); break;
+      case 'gallery': this.ui.drawGallery(ctx); break;
       case 'levelup': this.ui.drawLevelUp(ctx); break;
       case 'paused': this.ui.drawPause(ctx); break;
       case 'gameover': this.ui.drawGameOver(ctx); break;
