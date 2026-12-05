@@ -1,0 +1,14 @@
+{
+ "prompt": "1girl, solo, adult, mature female, slender, slim waist, soft arms, plump upper arms, small breasts, thick thighs, full body, standing, white background, simple background, very long hair, wavy hair, silver hair, purple eyes, wide-eyed, surprised, open mouth, :o, short lavender nightgown, thighs, spaghetti strap, bare shoulders, hugging pillow, barefoot, masterpiece, high score, great score, absurdres",
+ "negative": "nsfw, explicit, nude, nipples, pussy, sex, child, loli, aged down, blush, nose blush, upper body, portrait, close-up, long sleeves, turtleneck, jacket, dark clothes, scenery, detailed background, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry, fat, chubby, plump, belly, large breasts, huge breasts, cleavage, curvy, long dress, long skirt, wide hips, fat thighs, skinny arms, thin arms, expressionless",
+ "mode": "img2img",
+ "init": "results/026/3_1644080283.jpg",
+ "strength": 0.45,
+ "count": 3,
+ "width": 832,
+ "height": 1216,
+ "steps": 30,
+ "cfg": 5.5,
+ "cutout": true,
+ "png": true
+}
