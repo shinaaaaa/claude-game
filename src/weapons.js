@@ -6,6 +6,8 @@ const MAX_BULLETS = 450;      // 星のかけら弾の上限
 const MAX_EXPLODE_PER_FRAME = 10;
 const MAX_BOLT_PER_FRAME = 6;
 const MAX_QUEUE = 600;
+// 突進のヒットストップ（実時間）。最初の一撃はしっかり、以降は少しずつ、合計は上限まで
+const HITSTOP_FIRST = 0.035, HITSTOP_FIRST_KILL = 0.05, HITSTOP_EXTRA = 0.012, HITSTOP_BUDGET = 0.1;
 
 // ---- 小物 ------------------------------------------------------------------
 const _sfxLast = new Map();
@@ -19,13 +21,14 @@ export function sfx(game, name, gap = 0.045) {
 }
 
 function W(p) {
-  return p.w || (p.w = { queue: [], bolts: [], trails: [], rings: [], orbitAngle: 0, orbitHit: new WeakMap() });
+  return p.w || (p.w = { queue: [], bolts: [], trails: [], rings: [], orbitAngle: 0, orbitHit: new WeakMap(), trailHit: new WeakMap() });
 }
 
-/** コンボによるダメージ倍率。stats.comboDamage = 10 コンボごとの加算率（150 コンボで頭打ち） */
+/** コンボによるダメージ倍率。stats.comboDamage = 10 コンボごとの加算率（100 コンボで頭打ち） */
+export const COMBO_DAMAGE_CAP = 100;
 export function comboMul(game) {
   const s = game.player.stats;
-  return 1 + (s.comboDamage || 0) * Math.min(game.combo?.count || 0, 150) / 10;
+  return 1 + (s.comboDamage || 0) * Math.min(game.combo?.count || 0, COMBO_DAMAGE_CAP) / 10;
 }
 export function rollDamage(base, game) {
   const s = game.player.stats;
@@ -180,10 +183,12 @@ export function performDash(p, game, tx, ty) {
   let d = Math.hypot(dx, dy);
   if (d < 1) { dx = p.facing || 1; dy = 0; d = 1; }
   const nx = dx / d, ny = dy / d;
-  const len = clamp(d, MIN_DASH, Math.max(MIN_DASH, p.stats.dashRange));
+  let len = clamp(d, MIN_DASH, Math.max(MIN_DASH, p.stats.dashRange));
+  len = passThrough(p, game, nx, ny, len);
   p.dash = {
     sx: p.x, sy: p.y, ex: p.x + nx * len, ey: p.y + ny * len, nx, ny,
     t: 0, dur: clamp(0.08 + (len / 260) * 0.03, 0.08, 0.12), hit: new Set(), hits: 0,
+    freeze: 0, stopBudget: HITSTOP_BUDGET,
   };
   p.dashing = true;
   p.aimAngle = Math.atan2(ny, nx);
@@ -191,6 +196,27 @@ export function performDash(p, game, tx, ty) {
   sfx(game, 'slash', 0.03);
   game.fx.slashTrail?.(p.x, p.y, p.dash.ex, p.dash.ey, p.stats.dashWidth, '#e9dcff');
   return true;
+}
+
+/** 斬り抜け：突進の終点が悪夢（特にボス）の体の中なら、向こう側まで突き抜ける */
+function passThrough(p, game, nx, ny, len) {
+  for (let iter = 0; iter < 3; iter++) {
+    const ex = p.x + nx * len, ey = p.y + ny * len;
+    let ext = 0;
+    for (const e of game.enemies) {
+      if (e.dead || (!e.isBoss && e.r < 18)) continue;
+      const R = e.r + p.r + 4;
+      if (dist2(ex, ey, e.x, e.y) >= R * R) continue;
+      const along = (e.x - p.x) * nx + (e.y - p.y) * ny;
+      const perp2 = Math.max(0, (e.x - p.x) ** 2 + (e.y - p.y) ** 2 - along * along);
+      const exit = along + Math.sqrt(Math.max(0, R * R - perp2));
+      const cap = e.isBoss ? e.r * 2.4 : 70;
+      if (exit > len && exit - len <= cap) ext = Math.max(ext, exit - len);
+    }
+    if (ext <= 0) break;
+    len += ext;
+  }
+  return len;
 }
 
 function dashHit(p, game, e, cx, cy, mul, light) {
@@ -203,7 +229,12 @@ function dashHit(p, game, e, cx, cy, mul, light) {
     // 枕で払う十字の小さな帯
     const px = D ? -D.ny : 0, py = D ? D.nx : 1, k = e.r * 1.5;
     game.fx.slashTrail?.(e.x - px * k, e.y - py * k, e.x + px * k, e.y + py * k, 6, '#fff6d8');
-    game.hitStop(e.dead ? 0.045 : 0.025);
+    // 手応え：当たった瞬間ネムごと世界が一瞬止まる（1 回の突進で合計 HITSTOP_BUDGET 秒まで）
+    if (D) {
+      const want = D.hits <= 1 ? (e.dead ? HITSTOP_FIRST_KILL : HITSTOP_FIRST) : HITSTOP_EXTRA;
+      const f = Math.min(want, D.stopBudget);
+      if (f > 0.004) { D.stopBudget -= f; D.freeze += f; game.hitStop(D.freeze); }
+    } else game.hitStop(e.dead ? 0.04 : 0.02);
     if (s.shardsOnHit > 0) {
       const base = D ? Math.atan2(D.ny, D.nx) : Math.random() * TAU;
       spawnShards(game, e.x, e.y, s.shardsOnHit, base, 1.3);
@@ -214,6 +245,7 @@ function dashHit(p, game, e, cx, cy, mul, light) {
 function updateDash(dt, p, game) {
   const D = p.dash;
   const s = p.stats;
+  if (D.freeze > 0) { D.freeze -= dt; p.vx = p.vy = 0; return; } // ヒットストップ中は突進も止まる
   const ox = p.x, oy = p.y;
   D.t = Math.min(D.dur, D.t + dt);
   const k = D.t / D.dur;
@@ -419,9 +451,15 @@ export function updatePlayerWeapons(dt, p, game) {
       const dmg = s.dashDamage * 0.2 * s.afterimage * comboMul(game);
       for (const e of game.enemies) {
         if (e.dead) continue;
+        // 帯が何本重なっても、同じ悪夢には 0.25 秒に 1 回だけ（大きなボスが溶けすぎないように）
+        const next = w.trailHit.get(e);
+        if (next !== undefined && game.time < next) continue;
         const c = closestOnSeg(t.x1, t.y1, t.x2, t.y2, e.x, e.y);
         const rr = e.r + half;
-        if (dist2(c.x, c.y, e.x, e.y) < rr * rr) e.takeDamage(dmg, game, { x: c.x, y: c.y, source: 'trail', knock: 60 });
+        if (dist2(c.x, c.y, e.x, e.y) < rr * rr) {
+          w.trailHit.set(e, game.time + 0.24);
+          e.takeDamage(dmg, game, { x: c.x, y: c.y, source: 'trail', knock: 60 });
+        }
       }
     }
   }

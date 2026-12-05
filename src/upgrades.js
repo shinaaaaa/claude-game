@@ -157,8 +157,8 @@ export const UPGRADES = [
   },
   {
     id: 'cozy', name: 'ゆめごこち', rarity: 'rare', maxLevel: 5, color: '#f5b5c8', icon: 'combo',
-    desc: (lv) => `コンボがつづくほど強くなる。10コンボごとダメージ ${step(lv, (l) => '+' + l * 6 + '%')}`,
-    apply: (p) => add(p, 'comboDamage', 0.06),
+    desc: (lv) => `コンボがつづくほど強くなる。10コンボごとダメージ ${step(lv, (l) => '+' + l * 5 + '%')}（100コンボまで）`,
+    apply: (p) => add(p, 'comboDamage', 0.05),
   },
   {
     id: 'yumeutsutsu', name: 'ゆめうつつ', rarity: 'rare', maxLevel: 4, color: '#e8d4ff', icon: 'eye',

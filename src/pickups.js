@@ -217,8 +217,14 @@ function addXpPickup(game, x, y, value) {
   list.push(pk);
 }
 
+// 後半は悪夢の数が爆発的に増えるので、1 体あたりの星のかけらの価値を時間とともに下げる。
+// （レベルの目安: 1 分 ≈ Lv8、2 分 ≈ Lv14〜17、3 分 ≈ Lv19〜25、5 分 ≈ Lv32〜37。tests/balance.mjs で調整）
+export function xpScaleAt(t) { return 1 / (1 + t / XP_DECAY); }
+const XP_DECAY = 60;
+
 export function dropFromEnemy(enemy, game) {
-  const v = Math.max(1, enemy.xpValue ?? 1);
+  const base = Math.max(1, enemy.xpValue ?? 1);
+  const v = enemy.isBoss ? base : base * xpScaleAt(game.time || 0);
   if (enemy.isBoss) {
     // ボス：星のかけらの大盤振る舞い
     const n = 30;
@@ -230,7 +236,7 @@ export function dropFromEnemy(enemy, game) {
   // まれに回復（星明かりが少ないほど少し出やすい）
   const p = game.player;
   const ratio = (p.light ?? 100) / (p.maxLight ?? 100);
-  const chance = 0.012 + (ratio < 0.35 ? 0.02 : 0) + (v >= 5 ? 0.02 : 0);
+  const chance = 0.015 + (ratio < 0.35 ? 0.03 : 0) + (base >= 5 ? 0.02 : 0);
   if (Math.random() < chance) game.pickups.push(makeHeal(enemy.x, enemy.y, 18));
 }
 

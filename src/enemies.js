@@ -14,16 +14,26 @@ const WHITE = '#ffffff';
 const TELE = '255,107,138'; // テレグラフ色 (rgb)
 
 const DEFS = {
-  sheep:    { r: 15, hp: 26, speed: 68, xp: 1, dmg: 9, mass: 1 },
+  sheep:    { r: 15, hp: 26, speed: 68, xp: 1, dmg: 8, mass: 1 },
   lamb:     { r: 11, hp: 10, speed: 84, xp: 1, dmg: 6, mass: 0.8 },
   eyecloud: { r: 9, hp: 12, speed: 108, xp: 1, dmg: 6, mass: 0.6 },
   crescent: { r: 16, hp: 42, speed: 62, xp: 2, dmg: 12, mass: 1.3 },
   weepstar: { r: 14, hp: 32, speed: 82, xp: 2, dmg: 8, mass: 1 },
   clock:    { r: 27, hp: 180, speed: 34, xp: 6, dmg: 16, mass: 4 },
   furball:  { r: 20, hp: 50, speed: 58, xp: 2, dmg: 10, mass: 1.5 },
-  boss:     { r: 74, hp: 6000, speed: 55, xp: 40, dmg: 18, mass: 1e9 },
+  boss:     { r: 74, hp: 36000, speed: 55, xp: 40, dmg: 18, mass: 1e9 },
 };
 const FUR_TIERS = [{ r: 8, hp: 8, speed: 96 }, { r: 13, hp: 22, speed: 74 }, { r: 20, hp: 50, speed: 58 }];
+
+// ---- 難易度カーブ（世界時間 t 秒）----------------------------------------------
+// 1 分目: 少数でも足が速めの群れに囲まれて緊張 / 2〜4 分: 数が一気に増えて「無双」の的に /
+// 5 分: ボス。数値は tests/balance.mjs の自動プレイで調整。
+export function spawnRate(t) { return 1.0 + t / 22 + (t / 90) ** 2; }   // 体/秒（目玉雲は 3〜6 体の群れ）
+export function hpMulAt(t) { return 1 + t / 150 + (t / 200) ** 2; }       // 300 秒で約 5.3 倍
+export function dmgMulAt(t) { return Math.min(1, 0.65 + t / 90); }       // 最初の 30 秒は接触ダメージ控えめ（慣れる時間）
+export function spdMulAt(t) { return 1 + Math.min(0.4, t / 600); }      // 300 秒で 1.4 倍まで
+const SWARM_SPEED = 1.25;                                                  // 群れのひつじは少し急ぎ足
+const BOSS_ADD_RATE = 5;                                                   // ボス戦中のおとも（連鎖の燃料）体/秒
 
 const CRESCENT_ROLL_SPEED = 480, CRESCENT_ROLL_TIME = 0.65;
 const CLOCK_RING = 120;
@@ -36,9 +46,10 @@ export class Enemy {
     this.x = x; this.y = y;
     this.r = d.r;
     this.maxHp = this.hp = Math.round(d.hp * (o.hpMul ?? 1));
-    this.speed = d.speed * rand(0.9, 1.1);
+    this.spdMul = o.spdMul ?? 1;
+    this.speed = d.speed * rand(0.9, 1.1) * this.spdMul;
     this.xpValue = d.xp;
-    this.contactDamage = d.dmg;
+    this.contactDamage = Math.round(d.dmg * (o.dmgMul ?? 1));
     this.mass = d.mass;
     this.isBoss = false;
     this.dead = false;
@@ -55,7 +66,7 @@ export class Enemy {
     if (type === 'furball') {
       this.tier = o.tier ?? 2;
       const f = FUR_TIERS[this.tier];
-      this.r = f.r; this.maxHp = this.hp = Math.round(f.hp * (o.hpMul ?? 1)); this.speed = f.speed * rand(0.9, 1.1);
+      this.r = f.r; this.maxHp = this.hp = Math.round(f.hp * (o.hpMul ?? 1)); this.speed = f.speed * rand(0.9, 1.1) * this.spdMul;
       this.mass = 0.7 + this.tier * 0.4;
       this.hpMul = o.hpMul ?? 1;
     }
@@ -192,7 +203,7 @@ export class Enemy {
     if (this.type === 'furball' && this.tier > 0) {
       for (let i = 0; i < 2; i++) {
         const a = rand(0, TAU);
-        const c = new Enemy('furball', this.x + Math.cos(a) * 6, this.y + Math.sin(a) * 6, game, { tier: this.tier - 1, hpMul: this.hpMul });
+        const c = new Enemy('furball', this.x + Math.cos(a) * 6, this.y + Math.sin(a) * 6, game, { tier: this.tier - 1, hpMul: this.hpMul, spdMul: this.spdMul });
         c.kx = Math.cos(a) * 220; c.ky = Math.sin(a) * 220;
         game.enemies.push(c);
       }
@@ -477,6 +488,10 @@ const BOSS_PATTERNS = {
   3: ['spiral', 'frag', 'summon', 'tears', 'aim', 'frag'],
 };
 
+// ボスが受けるダメージ倍率。連鎖の余波（爆発・かけら・流れ星・残光）は 0.6 倍、
+// まくらで直接斬り抜ける突進は 1.5 倍。ボス戦は「突進で斬り抜ける」のが主役。
+const BOSS_RESIST = { dash: 1.5, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
+
 export class Boss extends Enemy {
   constructor(x, y, game) {
     super('boss', x, y, game);
@@ -595,6 +610,11 @@ export class Boss extends Enemy {
         }
         break;
     }
+  }
+
+  /** 夜喰い月は連鎖の余波に強く、まくらの直撃に弱い */
+  takeDamage(amount, game, o = {}) {
+    return super.takeDamage(amount * (BOSS_RESIST[o.source] ?? 1), game, o);
   }
 
   startAttack(game) {
@@ -868,7 +888,7 @@ export function drawTelegraphs(ctx, game) {
 export class WaveDirector {
   constructor() {
     this.spawnAcc = 0;
-    this.swarmT = 38;
+    this.swarmT = 40;
     this.relocT = 0;
     this.boss = null;
     this.grid = new Map();
@@ -892,33 +912,33 @@ export class WaveDirector {
     const bossFight = !!game.boss;
     const over = game.stats.bossDefeated;
     const cap = bossFight ? 70 : MAX_ENEMIES;
-    let rate = (0.9 + t / 28) * (bossFight ? 0.22 : 1);
+    let rate = bossFight ? BOSS_ADD_RATE : spawnRate(t);
     if (over) rate = 0;
     this.spawnAcc += rate * wdt;
     const R = this.spawnRadius(game);
-    const hpMul = 1 + t / 220;
+    const hpMul = hpMulAt(t), spdMul = spdMulAt(t), dmgMul = dmgMulAt(t);
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       if (game.enemies.length >= cap) continue;
-      this.spawnOne(game, t, R, hpMul, cap);
+      this.spawnOne(game, t, R, hpMul, cap, spdMul, dmgMul);
     }
     if (!bossFight && !over) {
       this.swarmT -= wdt;
-      if (this.swarmT <= 0) { this.swarm(game, t, R); this.swarmT = rand(32, 42); }
+      if (this.swarmT <= 0) { this.swarm(game, t, R); this.swarmT = rand(26, 34); }
     }
     this.separate(game);
     this.relocT -= wdt;
     if (this.relocT <= 0) { this.relocT = 0.5; this.relocate(game, R); }
   }
 
-  spawnOne(game, t, R, hpMul, cap) {
+  spawnOne(game, t, R, hpMul, cap, spdMul = 1, dmgMul = 1) {
     const W = [
       ['sheep', 5],
-      ['eyecloud', t > 15 ? 2.5 : 0.8],
-      ['crescent', t > 40 ? 1.2 + t / 120 : 0],
-      ['weepstar', t > 70 ? 1 + t / 150 : 0],
-      ['furball', t > 100 ? 1.2 : 0],
-      ['clock', t > 150 ? 0.4 + t / 300 : 0],
+      ['eyecloud', t > 25 ? 2.5 : 0.8],
+      ['crescent', t > 35 ? 1.2 + t / 120 : 0],
+      ['weepstar', t > 60 ? 1 + t / 150 : 0],
+      ['furball', t > 90 ? 1.2 : 0],
+      ['clock', t > 140 ? 0.4 + t / 300 : 0],
     ];
     let sum = 0;
     for (const w of W) sum += w[1];
@@ -928,27 +948,29 @@ export class WaveDirector {
     if (type === 'eyecloud') {
       const n = randInt(3, 6);
       for (let i = 0; i < n && game.enemies.length < cap; i++) {
-        game.enemies.push(createEnemy('eyecloud', pt.x + rand(-40, 40), pt.y + rand(-40, 40), game, { hpMul }));
+        game.enemies.push(createEnemy('eyecloud', pt.x + rand(-40, 40), pt.y + rand(-40, 40), game, { hpMul, spdMul, dmgMul }));
       }
     } else {
-      game.enemies.push(createEnemy(type, pt.x, pt.y, game, { hpMul }));
+      game.enemies.push(createEnemy(type, pt.x, pt.y, game, { hpMul, spdMul, dmgMul }));
     }
   }
 
+  /** ひつじの群れ：画面外から輪になって押し寄せる（囲まれる緊張感） */
   swarm(game, t, R) {
     const p = game.player;
-    let n = Math.floor(Math.min(80, 26 + t / 5));
+    let n = Math.floor(Math.min(110, 28 + t / 3.5));
     n = Math.min(n, MAX_ENEMIES - game.enemies.length);
     if (n <= 0) return;
-    const hpMul = 1 + t / 300;
-    const full = Math.random() < 0.5;
+    const hpMul = 1 + t / 240;
+    const spdMul = SWARM_SPEED * spdMulAt(t);
+    const full = Math.random() < 0.6;
     const base = rand(0, TAU);
     for (let i = 0; i < n; i++) {
-      const a = full ? base + i / n * TAU : base + rand(-0.7, 0.7);
-      const rr = R + rand(0, full ? 40 : 160);
-      game.enemies.push(createEnemy('lamb', p.x + Math.cos(a) * rr, p.y + Math.sin(a) * rr, game, { hpMul }));
+      const a = full ? base + i / n * TAU : base + rand(-0.9, 0.9);
+      const rr = R * (full ? 0.92 : 1) + rand(0, full ? 30 : 160);
+      game.enemies.push(createEnemy('lamb', p.x + Math.cos(a) * rr, p.y + Math.sin(a) * rr, game, { hpMul, spdMul }));
     }
-    game.fx.floatText?.(p.x, p.y - 64, 'ひつじの群れ…！', '#f5b5c8', 18);
+    game.fx.floatText?.(p.x, p.y - 64, full ? 'ひつじにかこまれた…！' : 'ひつじの群れ…！', '#f5b5c8', 18);
   }
 
   spawnBoss(game) {

@@ -220,7 +220,10 @@ export class AudioManager {
 
 ## バランス目安
 - 移動 230px/s、突進距離 260px、ダメージ 30、チャージ 3、回復 1.2 秒/個（世界時間）
-- 雑魚 HP 20〜60、ボス HP 6000 前後
+- 雑魚 HP 20〜60（時間で `hpMulAt(t)` 倍）。湧き・HP・速度・接触ダメの時間曲線は `enemies.js` の `spawnRate` / `hpMulAt` / `spdMulAt` / `dmgMulAt`
+- ボス HP 36000。突進ダメージ 1.5 倍、連鎖系（欠片・爆発・雷・軌跡）0.6 倍。目安の撃破時間 40〜140 秒
+- 5 分時点のレベル目安 32〜37。ブレイクは 2 分前後
+- バランス確認: `node tests/balance.mjs [runs] [policies] [seedBase]`
 - 必要XP: `5 + n*4 + n^1.5`、敵の同時最大 ~300、最小 timeScale 0.04
 
 ## テスト

@@ -117,7 +117,7 @@ export class Player {
     if (game.state !== 'playing') return false;
     const before = this.light / this.maxLight;
     this.light -= amount;
-    this.invuln = 0.6;
+    this.invuln = 0.8;
     this.hurtTimer = 0.35;
     game.fx.shake?.(8);
     game.fx.flash?.('#f5b5c8', 0.35);
