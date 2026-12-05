@@ -1,0 +1,14 @@
+{
+ "prompt": "1girl, solo, chibi, full body, white background, simple background, very long hair, wavy hair, silver hair, half-closed eyes, purple eyes, light smile, closed mouth, looking at viewer, lavender nightgown, spaghetti strap, barefoot, standing, hugging pillow, masterpiece, high score, great score, absurdres",
+ "negative": "nsfw, explicit, nude, nipples, pussy, sex, cleavage, loli, blush, nose blush, scenery, detailed background, multiple views, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry",
+ "count": 3,
+ "width": 1024,
+ "height": 1024,
+ "steps": 28,
+ "cfg": 5.5,
+ "cutout": true,
+ "png": true,
+ "mode": "img2img",
+ "init": "results/011/1_1218634948.png",
+ "strength": 0.5
+}
