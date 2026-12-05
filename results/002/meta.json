@@ -1,0 +1,29 @@
+{
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "images": [
+  {
+   "index": 0,
+   "seed": 524918363,
+   "sec": 26.1
+  },
+  {
+   "index": 1,
+   "seed": 323453436,
+   "sec": 26.9
+  },
+  {
+   "index": 2,
+   "seed": 2053783199,
+   "sec": 27.2
+  },
+  {
+   "index": 3,
+   "seed": 1349483298,
+   "sec": 26.5
+  }
+ ],
+ "prompt_used": ", 1girl, solo, full body, standing, white background, simple background, very long hair, wavy hair, silver hair, half-closed eyes, sleepy eyes, purple eyes, expressionless, lavender nightgown, spaghetti strap, bare shoulders, hugging pillow, barefoot, masterpiece, high score, great score, absurdres",
+ "negative_used": "penis, shota, aged down, toddler, blush, nose blush, upper body, portrait, close-up, long sleeves, turtleneck, jacket, dark clothes, scenery, detailed background, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry",
+ "ok": true,
+ "sec_total": 106.9
+}
