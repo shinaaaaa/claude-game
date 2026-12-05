@@ -1,7 +1,7 @@
 import { input, attachInput } from './input.js';
 import { compact, dist2 } from './util.js';
 import { Player } from './player.js';
-import { WaveDirector } from './enemies.js';
+import { WaveDirector, drawTelegraphs } from './enemies.js';
 import { FX } from './fx.js';
 import { AudioManager } from './audio.js';
 import { UI } from './ui.js';
@@ -319,6 +319,11 @@ export class Game {
       ctx.restore();
 
       this.fx.drawLighting(ctx, this);
+      // attack telegraphs on top of the darkness so they stay readable in the frozen world
+      ctx.save();
+      ctx.translate(Math.round(this.width / 2 - this.camera.x + sh.x), Math.round(this.height / 2 - this.camera.y + sh.y));
+      drawTelegraphs(ctx, this);
+      ctx.restore();
       this.fx.drawScreen(ctx, this);
       this.ui.drawHUD(ctx);
     }
