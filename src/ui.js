@@ -341,7 +341,7 @@ export class UI {
     ctx.fillStyle = bg; ctx.fill();
     ctx.clip();
     const h = R * 6.2;
-    try { drawNemuPortrait(ctx, cx, cy + h * 0.83, h, expr, this.t); } catch { /* 立ち絵が未実装でも落とさない */ }
+    try { drawNemuPortrait(ctx, cx, cy + h * 0.76, h, expr, this.t); } catch { /* 立ち絵が未実装でも落とさない */ }
     ctx.restore();
     ctx.save();
     ctx.lineWidth = 3; ctx.strokeStyle = '#ffffff';
