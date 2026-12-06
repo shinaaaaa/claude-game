@@ -11,7 +11,12 @@ const INK_L = '#3d2f58';   // もこもこのハイライト
 const INK_D = '#1a1229';
 const EYE = '#ff6b8a';
 const WHITE = '#ffffff';
-const TELE = '255,107,138'; // テレグラフ色 (rgb)
+// 「危険」の色：ネムの淡いラベンダー／桃色／星の白とは被らない、彩度の高い紅。
+// 敵の縁取り・敵弾・テレグラフはすべてこの色＋暗い縁で統一（暗闇とネムの演出の上に描く）。
+const DANGER = '#ff3355';
+const DANGER_HOT = '#ffd9e0';   // 敵弾の芯のハイライト
+const DANGER_INK = '#14040e';   // 危険色の下に敷く暗い縁
+const TELE = '255,51,85';       // テレグラフ色 (rgb) = DANGER
 
 const DEFS = {
   sheep:    { r: 15, hp: 26, speed: 68, xp: 1, dmg: 8, mass: 1 },
@@ -217,6 +222,8 @@ export class Enemy {
     // 画面外は描かない（テレグラフは画面内に伸びることがあるので上で描く）
     const c = game.camera, m = this.r + 40;
     if (Math.abs(this.x - c.x) > game.width / 2 + m || Math.abs(this.y - c.y) > game.height / 2 + m) return;
+    // 完全な闇の中の墨色の体はほぼ見えないので描かない（縁取りと光る目は暗闇の上に描かれる）
+    if (game.fx.isLit && !game.fx.isLit(this.x, this.y, this.r + 8)) return;
     const body = (game.realTime || 0) < this.flashUntil ? WHITE : INK;
     switch (this.type) {
       case 'sheep': case 'lamb': drawSheep(ctx, this, body); break;
@@ -230,7 +237,7 @@ export class Enemy {
       const w = this.r * 1.6;
       ctx.fillStyle = 'rgba(26,18,41,0.8)';
       ctx.fillRect(this.x - w / 2, this.y - this.r - 10, w, 3);
-      ctx.fillStyle = EYE;
+      ctx.fillStyle = DANGER;
       ctx.fillRect(this.x - w / 2, this.y - this.r - 10, w * Math.max(0, this.hp / this.maxHp), 3);
     }
   }
@@ -242,35 +249,32 @@ export class Enemy {
       const len = CRESCENT_ROLL_SPEED * CRESCENT_ROLL_TIME;
       const ex = this.x + this.dirX * len, ey = this.y + this.dirY * len;
       ctx.lineCap = 'round';
-      ctx.strokeStyle = `rgba(${TELE},${0.1 + 0.15 * k})`;
+      // 転がる帯。溜めが進むほど濃く
+      ctx.strokeStyle = `rgba(${TELE},${0.14 + 0.2 * k})`;
       ctx.lineWidth = this.r * 2;
       ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(ex, ey); ctx.stroke();
-      ctx.strokeStyle = `rgba(${TELE},${0.5 + 0.4 * k})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.x + (ex - this.x) * k, this.y + (ey - this.y) * k); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(this.x, this.y); ctx.lineTo(this.x + (ex - this.x) * k, this.y + (ey - this.y) * k);
+      teleStroke(ctx, 0.6 + 0.4 * k, 2.5);
       ctx.lineCap = 'butt';
     } else if (this.type === 'weepstar' && this.state === 'aim') {
       const k = 1 - this.st / 0.85;
       const n = game.time > 150 ? 3 : 1;
       const base = Math.atan2(this.dirY, this.dirX);
-      ctx.strokeStyle = `rgba(191,227,255,${0.2 + 0.6 * k})`;
-      ctx.lineWidth = this.st < 0.35 ? 2 : 1;
-      ctx.setLineDash([6, 6]);
+      ctx.setLineDash(this.st < 0.35 ? [] : [7, 6]);
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const a = base + (i - (n - 1) / 2) * 0.22;
         ctx.moveTo(this.x, this.y); ctx.lineTo(this.x + Math.cos(a) * 340, this.y + Math.sin(a) * 340);
       }
-      ctx.stroke();
+      teleStroke(ctx, 0.35 + 0.6 * k, this.st < 0.35 ? 2.2 : 1.5);
       ctx.setLineDash([]);
     } else if (this.type === 'clock' && (this.state === 'ring' || this.shock > 0)) {
       if (this.state === 'ring') {
         const k = 1 - this.st / 1.1;
-        ctx.fillStyle = `rgba(${TELE},${0.06 + 0.12 * k})`;
+        ctx.fillStyle = `rgba(${TELE},${0.08 + 0.16 * k})`;
         ctx.beginPath(); ctx.arc(this.x, this.y, CLOCK_RING * k, 0, TAU); ctx.fill();
-        ctx.strokeStyle = `rgba(${TELE},${0.4 + 0.4 * k})`;
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(this.x, this.y, CLOCK_RING, 0, TAU); ctx.stroke();
+        ctx.beginPath(); ctx.arc(this.x, this.y, CLOCK_RING, 0, TAU);
+        teleStroke(ctx, 0.55 + 0.45 * k, 2.5);
       } else {
         const k = 1 - this.shock / 0.35;
         ctx.strokeStyle = `rgba(${TELE},${0.8 * (1 - k)})`;
@@ -698,35 +702,33 @@ export class Boss extends Enemy {
     for (const h of this.hazards) {
       if (h.done) continue;
       const k = 1 - clamp(h.t / h.max, 0, 1);
-      ctx.fillStyle = `rgba(${TELE},${0.08 + 0.17 * k})`;
+      ctx.fillStyle = `rgba(${TELE},${0.1 + 0.2 * k})`;
       ctx.beginPath(); ctx.arc(h.x, h.y, h.r * k, 0, TAU); ctx.fill();
-      ctx.strokeStyle = `rgba(${TELE},${0.45 + 0.45 * k})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, TAU); ctx.stroke();
-      // 落ちてくる欠片
+      ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, TAU);
+      teleStroke(ctx, 0.55 + 0.45 * k, 2.5);
+      // 落ちてくる欠片（敵弾と同じ紅＋暗い縁）
       const fy = h.y - (1 - k) * 260;
-      ctx.fillStyle = `rgba(203,184,240,${0.3 + 0.6 * k})`;
+      ctx.globalAlpha = 0.4 + 0.6 * k;
       ctx.beginPath();
       ctx.moveTo(h.x, fy - 14); ctx.lineTo(h.x + 9, fy); ctx.lineTo(h.x + 2, fy + 12); ctx.lineTo(h.x - 8, fy + 3);
-      ctx.closePath(); ctx.fill();
+      ctx.closePath();
+      ctx.lineJoin = 'round'; ctx.lineWidth = 3; ctx.strokeStyle = DANGER_INK; ctx.stroke();
+      ctx.fillStyle = DANGER; ctx.fill();
+      ctx.globalAlpha = 1;
     }
     const T = this.tele;
     if (!T) return;
     if (this.mode === 'tearsWind') {
       const k = 1 - this.mt / 1.0;
-      ctx.strokeStyle = `rgba(191,227,255,${0.15 + 0.5 * k})`;
-      ctx.lineWidth = 2;
       ctx.beginPath();
       for (let i = 0; i < T.n; i++) {
         const a = T.base + i / T.n * TAU;
         ctx.moveTo(this.x + Math.cos(a) * this.r, this.y + Math.sin(a) * this.r);
         ctx.lineTo(this.x + Math.cos(a) * (this.r + 40 + 100 * k), this.y + Math.sin(a) * (this.r + 40 + 100 * k));
       }
-      ctx.stroke();
+      teleStroke(ctx, 0.3 + 0.6 * k, 2);
     } else if (this.mode === 'aimWind') {
       const k = 1 - this.mt / 0.75;
-      ctx.strokeStyle = `rgba(${TELE},${0.25 + 0.55 * k})`;
-      ctx.lineWidth = 2;
       ctx.setLineDash([8, 6]);
       ctx.beginPath();
       for (let i = 0; i < T.n; i++) {
@@ -734,27 +736,25 @@ export class Boss extends Enemy {
         ctx.moveTo(this.x, this.y);
         ctx.lineTo(this.x + Math.cos(a) * 420, this.y + Math.sin(a) * 420);
       }
-      ctx.stroke();
+      teleStroke(ctx, 0.35 + 0.6 * k, 2);
       ctx.setLineDash([]);
     } else if (this.mode === 'spiralWind') {
       const k = 1 - this.mt / 0.9;
-      ctx.strokeStyle = `rgba(191,227,255,${0.2 + 0.5 * k})`;
-      ctx.lineWidth = 3;
+      ctx.beginPath();
       for (let j = 0; j < 3; j++) {
         const a0 = T.base + j * TAU / 3;
-        ctx.beginPath();
         for (let s = 0; s <= 12; s++) {
           const rr = this.r + s * 14 * k, a = a0 + s * 0.23 * 0.9;
           const px = this.x + Math.cos(a) * rr, py = this.y + Math.sin(a) * rr;
           if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
         }
-        ctx.stroke();
       }
+      ctx.lineJoin = 'round';
+      teleStroke(ctx, 0.3 + 0.6 * k, 3);
     } else if (this.mode === 'summonWind') {
       const k = 1 - this.mt / 1.0;
-      ctx.strokeStyle = `rgba(${TELE},${0.3 + 0.5 * k})`;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(this.x, this.y, this.r + 30 + 20 * Math.sin(k * 12), 0, TAU); ctx.stroke();
+      ctx.beginPath(); ctx.arc(this.x, this.y, this.r + 30 + 20 * Math.sin(k * 12), 0, TAU);
+      teleStroke(ctx, 0.4 + 0.5 * k, 3);
     }
   }
 
@@ -864,7 +864,7 @@ export class Boss extends Enemy {
     }
     ctx.lineCap = 'butt';
     if (flash) {
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
+      ctx.fillStyle = 'rgba(255,255,255,0.2)';
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -877,11 +877,273 @@ export function createEnemy(type, x, y, game, o = {}) {
   return new Enemy(type, x, y, game, o);
 }
 
-/** 任意：game.js が fx.drawLighting の後にワールド座標変換で呼べば、
- *  テレグラフが暗闇の上に描かれる（呼ばれた後は Enemy.draw 側では描かない）。 */
+/** game.js が fx.drawLighting の後にワールド座標変換で呼ぶ「危険の層」。
+ *  暗闇とネムの演出（花びら・星屑）の上に、テレグラフ → 悪夢の縁取り（＋被弾の白い閃き）
+ *  → 敵弾 の順に描く。呼ばれた後は Enemy.draw 側ではテレグラフを描かない。 */
 export function drawTelegraphs(ctx, game) {
   game._teleOverlay = true;
   for (const e of game.enemies) if (!e.dead) e.drawTele(ctx, game);
+  drawThreatRims(ctx, game);
+  drawEnemyBullets(ctx, game);
+}
+
+/** 現在のパスを「暗い縁＋紅」で描く（テレグラフ共通） */
+function teleStroke(ctx, alpha, w) {
+  alpha = Math.min(1, alpha);
+  ctx.globalAlpha = alpha * 0.6;
+  ctx.strokeStyle = DANGER_INK;
+  ctx.lineWidth = w + 3;
+  ctx.stroke();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = DANGER;
+  ctx.lineWidth = w;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+const isElite = (e) => e.type === 'clock' || (e.type === 'furball' && e.tier === 2);
+
+/** もこもこの輪郭（重なった円の内側の線が出ないよう、外周だけを 1 本の閉じた線にする） */
+function scallop(P, cx, cy, rx, ry, n, bump, phase) {
+  const w = 1.25;
+  for (let i = 0; i < n; i++) {
+    const a = phase + i / n * TAU;
+    const bx = cx + Math.cos(a) * rx, by = cy + Math.sin(a) * ry;
+    if (i === 0) P.moveTo(bx + Math.cos(a - w) * bump, by + Math.sin(a - w) * bump);
+    P.arc(bx, by, bump, a - w, a + w);
+  }
+  P.closePath();
+}
+
+/** 各悪夢のシルエットの外周を P（Path2D）に足す。位置・揺れは各 draw* と同じ式 */
+function addContour(P, e) {
+  const r = e.r;
+  switch (e.type) {
+    case 'sheep': case 'lamb': {
+      const y = e.y + Math.sin(e.t * 5 + e.seed * 9) * 1.5;
+      scallop(P, e.x + e.face * r * 0.1, y, r * 0.58, r * 0.44, 7, r * 0.44, e.seed);
+      break;
+    }
+    case 'eyecloud': {
+      const y = e.y + Math.sin(e.t * 6 + e.seed * 20) * 2;
+      scallop(P, e.x, y + r * 0.12, r * 0.95, r * 0.42, 6, r * 0.62, 0.3);
+      break;
+    }
+    case 'crescent': {
+      const R = r * 1.25, c = Math.cos(e.rot), s = Math.sin(e.rot);
+      P.moveTo(e.x + Math.cos(CR.a1 + e.rot) * R, e.y + Math.sin(CR.a1 + e.rot) * R);
+      P.arc(e.x, e.y, R, CR.a1 + e.rot, -CR.a1 + TAU + e.rot, false);
+      P.arc(e.x + c * CR.d * R, e.y + s * CR.d * R, CR.r2 * R, CR.b1 + e.rot, CR.b2 + e.rot, true);
+      P.closePath();
+      break;
+    }
+    case 'weepstar': {
+      const y = e.y + Math.sin(e.t * 3 + e.seed * 9) * 2;
+      const rot = Math.sin(e.t * 1.5 + e.seed * 5) * 0.15;
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + rot + i * Math.PI / 5;
+        const rad = i % 2 ? r * 0.58 : r * 1.25;
+        if (i === 0) P.moveTo(e.x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+        else P.lineTo(e.x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+      }
+      P.closePath();
+      break;
+    }
+    case 'clock': {
+      const x = e.x + (e.state === 'ring' ? Math.sin(e.t * 70) * 1.5 : 0);
+      P.moveTo(x + r, e.y); P.arc(x, e.y, r, 0, TAU);
+      break;
+    }
+    case 'furball': {
+      const hop = Math.abs(Math.sin(e.t * 5 + e.seed * 7));
+      const y = e.y - hop * r * 0.3;
+      for (let i = 0; i < 14; i++) {
+        const a = i / 14 * TAU;
+        const j = i % 2 ? 0.78 : 1.12 + Math.sin(e.seed * 50 + i * 3.1 + e.t * 3) * 0.08;
+        const px = e.x + Math.cos(a) * r * j, py = y + Math.sin(a) * r * j * (0.92 + hop * 0.08);
+        if (i === 0) P.moveTo(px, py); else P.lineTo(px, py);
+      }
+      P.closePath();
+      break;
+    }
+    default:
+      P.moveTo(e.x + r, e.y); P.arc(e.x, e.y, r, 0, TAU);
+  }
+}
+
+// 縁取り・敵弾はキャッシュしたスプライトを drawImage で置くだけ（線のラスタ化は毎フレーム高い）。
+const rimCache = new Map();
+let rimScale = 0;
+function spriteCanvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h));
+  return c;
+}
+// 回転はスプライトに焼き込む（回転付きの drawImage は等倍・軸平行の数倍重い）
+const ROT_STEPS = 48;
+const qRot = (a) => ((Math.round(a / TAU * ROT_STEPS) % ROT_STEPS) + ROT_STEPS) % ROT_STEPS;
+
+/** kind: 'n' 普通の縁 / 'e' 大きい悪夢の太い縁 / 'f' 被弾の白い閃き。形は揺れ 0 の姿を qi 方向に回したもの。
+ *  S = 描き込む先の画素倍率（等倍で置けるように同じ倍率で作る） */
+function rimSprite(e, kind, S, qi) {
+  const face = e.type === 'sheep' || e.type === 'lamb' ? e.face : 1;
+  const key = e.type + '|' + e.r + '|' + face + '|' + kind + '|' + qi;
+  let spr = rimCache.get(key);
+  if (spr) return spr;
+  // ぎりぎりの大きさ（透明な余白も 1 画素ずつ合成されるので、スマホの高 DPR では面積がそのまま重さ）
+  const ext = e.r * (e.type === 'eyecloud' ? 1.65 : e.type === 'weepstar' || e.type === 'crescent' ? 1.3 : 1.25) + 4;
+  const half = Math.ceil(ext * S);
+  const c = spriteCanvas(half * 2, half * 2);
+  const g = c.getContext('2d');
+  g.setTransform(S, 0, 0, S, half, half);
+  if (qi) g.rotate(qi / ROT_STEPS * TAU);
+  g.lineJoin = 'round';
+  const P = new Path2D();
+  addContour(P, { type: e.type, r: e.r, face, x: 0, y: 0, t: 0, seed: 0, rot: 0, state: 'move' });
+  if (kind === 'f') {
+    g.globalAlpha = 0.85; g.fillStyle = WHITE; g.fill(P);
+    g.globalAlpha = 1; g.strokeStyle = WHITE; g.lineWidth = 2.2; g.stroke(P);
+  } else {
+    const big = kind === 'e';
+    g.globalAlpha = big ? 0.65 : 0.55; g.strokeStyle = DANGER_INK; g.lineWidth = big ? 6.5 : 4; g.stroke(P);
+    g.globalAlpha = big ? 1 : 0.95; g.strokeStyle = DANGER; g.lineWidth = big ? 3 : 1.7; g.stroke(P);
+  }
+  spr = { c, half };
+  rimCache.set(key, spr);
+  return spr;
+}
+/** 各 draw* と同じ揺れ（位置のずれと回転）。スプライトをここに置く */
+function rimPose(e, out) {
+  let dy = 0, rot = 0, dx = 0;
+  switch (e.type) {
+    case 'sheep': case 'lamb': dy = Math.sin(e.t * 5 + e.seed * 9) * 1.5; break;
+    case 'eyecloud': dy = Math.sin(e.t * 6 + e.seed * 20) * 2; break;
+    case 'crescent': rot = e.rot; break;
+    case 'weepstar': dy = Math.sin(e.t * 3 + e.seed * 9) * 2; rot = Math.sin(e.t * 1.5 + e.seed * 5) * 0.15; break;
+    case 'clock': if (e.state === 'ring') dx = Math.sin(e.t * 70) * 1.5; break;
+    case 'furball': dy = -Math.abs(Math.sin(e.t * 5 + e.seed * 7)) * e.r * 0.3; break;
+  }
+  out.x = e.x + dx; out.y = e.y + dy; out.rot = rot;
+  return out;
+}
+const _pose = { x: 0, y: 0, rot: 0 };
+
+/** 単位行列の ctx に、ワールド座標 (x,y) を M で画素へ移して等倍・整数位置で置く（いちばん速い経路） */
+function putSprite(ctx, M, spr, x, y) {
+  ctx.drawImage(spr.c, Math.round(M.a * x + M.e) - spr.half, Math.round(M.d * y + M.f) - spr.half);
+}
+
+/** 悪夢の縁取り：暗闇の中でも、花びらの嵐の中でも輪郭が読める紅のリム。
+ *  星明かりの近く（すぐ脅威になる）はくっきり、遠くの闇は控えめ（夜の奥行き）。
+ *  大きい悪夢（時計・大毛玉）は太い縁＋外側の輪、ボスはさらに太く脈打つ。当たった瞬間は白く閃く。 */
+/** 描き込む先の画素倍率（ワールド 1 単位 = M.a 画素）。変わったらスプライトを作り直す */
+function spriteScale(M) {
+  const S = M.a || 1;
+  if (Math.abs(S - rimScale) > 1e-3) { rimCache.clear(); rimScale = S; }
+  return rimScale;
+}
+
+function drawThreatRims(ctx, game) {
+  const E = game.enemies;
+  if (!E.length) return;
+  const c = game.camera, hw = game.width / 2 + 60, hh = game.height / 2 + 60;
+  const now = game.realTime || 0;
+  const p = game.player;
+  let near2 = 260 * 1.15;
+  if (p) { const lr = p.lightRadius; if (typeof lr === 'number' && lr > 0) near2 = lr * 1.15; }
+  near2 *= near2;
+  // 最低画質では、遠くの闇の中の雑魚は縁を省く（目の光と少し明るい闇で読める）
+  const farRims = !(game.fx && game.fx.qLevel === 0);
+  const M = ctx.getTransform();
+  const S = spriteScale(M);
+  let boss = null, halo = null;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  for (const e of E) {
+    if (e.dead) continue;
+    if (Math.abs(e.x - c.x) > hw + e.r || Math.abs(e.y - c.y) > hh + e.r) continue;
+    if (e.isBoss) { boss = e; continue; }
+    const elite = isElite(e);
+    const near = elite || !p || dist2(e.x, e.y, p.x, p.y) < near2;
+    const flashing = e.flashUntil > 0 && now < e.flashUntil + 0.05;
+    if (!near && !farRims && !flashing) continue;
+    const pose = rimPose(e, _pose);
+    if (elite) (halo ||= []).push(e);
+    const qi = pose.rot ? qRot(pose.rot) : 0;
+    ctx.globalAlpha = near ? 1 : 0.6;
+    putSprite(ctx, M, rimSprite(e, elite ? 'e' : 'n', S, qi), pose.x, pose.y);
+    if (flashing) {
+      ctx.globalAlpha = 1;
+      putSprite(ctx, M, rimSprite(e, 'f', S, qi), pose.x, pose.y);
+    }
+  }
+  ctx.setTransform(M);
+  if (halo) {
+    ctx.globalAlpha = 0.3 + 0.25 * (0.5 + 0.5 * Math.sin(now * 5));
+    ctx.strokeStyle = DANGER; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const e of halo) { const hr = e.r * 1.45; ctx.moveTo(e.x + hr, e.y); ctx.arc(e.x, e.y, hr, 0, TAU); }
+    ctx.stroke();
+  }
+  if (boss) {
+    const x = boss.x, y = boss.y + Math.sin(boss.t * 1.2) * 6, r = boss.r;
+    const pulse = 0.5 + 0.5 * Math.sin(now * 3);
+    const a = boss.alpha ?? 1;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+    ctx.globalAlpha = 0.7 * a; ctx.strokeStyle = DANGER_INK; ctx.lineWidth = 8; ctx.stroke();
+    ctx.globalAlpha = a; ctx.strokeStyle = DANGER; ctx.lineWidth = 3.5; ctx.stroke();
+    // 被弾：白い縁だけ（ボスは連続で斬られるので、体を塗ると顔と予備動作が隠れる）
+    if (boss.flashUntil > 0 && now < boss.flashUntil + 0.05) {
+      ctx.globalAlpha = a; ctx.strokeStyle = WHITE; ctx.lineWidth = 3; ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(x, y, r + 9 + pulse * 4, 0, TAU);
+    ctx.globalAlpha = (0.25 + 0.3 * pulse) * a; ctx.strokeStyle = DANGER; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** 敵弾のスプライト（qi 方向）：紅の芯＋暗い縁の涙、丸い頭が進行方向・尖った尾が後ろ、頭に淡い芯 */
+function bulletSprite(r, S, qi) {
+  const key = 'b|' + r + '|' + qi;
+  let spr = rimCache.get(key);
+  if (spr) return spr;
+  const R = r + 2, tail = r * 2.8 + 3;
+  const half = Math.ceil((tail + 3) * S);
+  const c = spriteCanvas(half * 2, half * 2);
+  const g = c.getContext('2d');
+  g.setTransform(S, 0, 0, S, half, half);
+  g.rotate(qi / ROT_STEPS * TAU);
+  g.lineJoin = 'round';
+  g.beginPath();
+  g.arc(0, 0, R, -Math.PI / 2, Math.PI / 2);
+  g.lineTo(-tail, 0);
+  g.closePath();
+  g.globalAlpha = 0.9; g.strokeStyle = DANGER_INK; g.lineWidth = 3.5; g.stroke();
+  g.globalAlpha = 1; g.fillStyle = DANGER; g.fill();
+  g.fillStyle = DANGER_HOT;
+  g.beginPath(); g.arc(r * 0.2, 0, r * 0.42, 0, TAU); g.fill();
+  spr = { c, half };
+  rimCache.set(key, spr);
+  return spr;
+}
+
+/** 敵弾：紅の芯＋暗い縁の涙。ネムの淡い光の粒とは形も色も違う「当たると痛いもの」の印。
+ *  weapons.js の EnemyBullet.draw（暗闇の下）を上から覆う。 */
+function drawEnemyBullets(ctx, game) {
+  const B = game.enemyBullets;
+  if (!B || !B.length) return;
+  const c = game.camera, hw = game.width / 2 + 40, hh = game.height / 2 + 40;
+  const M = ctx.getTransform();
+  const S = spriteScale(M);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  for (const b of B) {
+    if (b.dead) continue;
+    if (Math.abs(b.x - c.x) > hw || Math.abs(b.y - c.y) > hh) continue;
+    putSprite(ctx, M, bulletSprite(b.r || 7, S, qRot(Math.atan2(b.vy, b.vx))), b.x, b.y);
+  }
+  ctx.restore();
 }
 
 // ---------------------------------------------------------------------------

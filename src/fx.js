@@ -8,9 +8,9 @@ const MAX_LIGHTS = 32;
 // The level drops quickly when frames get slow (musou scenes on phones) and climbs back
 // slowly, with growing back-off if it keeps oscillating. See FX.setQuality / FX.quality.
 const QUALITY = [
-  { name: 'low', parts: 450, spawn: 0.35, cutLights: 5, glowLights: 2, motes: 8, sparkle: 0.45, farStars: false, skyLowRes: true, tint: false, meteorGrad: false, ringGlow: false, texts: 40, trailGlitter: 0.35, eyes: 90, res: 0.7 },
-  { name: 'mid', parts: 1000, spawn: 0.6, cutLights: 9, glowLights: 4, motes: 16, sparkle: 0.75, farStars: true, skyLowRes: true, tint: true, meteorGrad: true, ringGlow: false, texts: 80, trailGlitter: 0.65, eyes: 200, res: 0.85 },
-  { name: 'high', parts: MAX_PARTICLES, spawn: 1, cutLights: 14, glowLights: 8, motes: 26, sparkle: 1, farStars: true, skyLowRes: false, tint: true, meteorGrad: true, ringGlow: true, texts: 120, trailGlitter: 1, eyes: 400, res: 1 },
+  { name: 'low', deco: 60, parts: 450, spawn: 0.35, cutLights: 5, glowLights: 2, motes: 8, sparkle: 0.45, farStars: false, skyLowRes: true, tint: false, meteorGrad: false, ringGlow: false, texts: 40, trailGlitter: 0.35, eyes: 90, res: 0.7 },
+  { name: 'mid', deco: 130, parts: 1000, spawn: 0.6, cutLights: 9, glowLights: 4, motes: 16, sparkle: 0.75, farStars: true, skyLowRes: true, tint: true, meteorGrad: true, ringGlow: false, texts: 80, trailGlitter: 0.65, eyes: 200, res: 0.85 },
+  { name: 'high', deco: 220, parts: MAX_PARTICLES, spawn: 1, cutLights: 14, glowLights: 8, motes: 26, sparkle: 1, farStars: true, skyLowRes: false, tint: true, meteorGrad: true, ringGlow: true, texts: 120, trailGlitter: 1, eyes: 400, res: 1 },
 ];
 const Q_SLOW_MS = 24;   // EMA frame interval above this (≈ <42 fps) counts as slow
 const Q_FAST_MS = 18.5; // below this (vsync-bound 60 fps) counts as headroom
@@ -704,7 +704,7 @@ export class FX {
       if (p) { p.max = p.life; p.life += Math.random() * 0.4; p.max = p.life; }
     }
     // petals of stardust swirling out
-    const np = Math.round(60 * intensity * this.q.spawn);
+    const np = Math.round(36 * intensity * this.q.spawn); // fewer petals: they hid the nightmares
     for (let i = 0; i < np; i++) {
       const a = Math.random() * TAU;
       const sp = 120 + Math.random() * 380;
@@ -728,6 +728,7 @@ export class FX {
     const cam = game.camera || { x: 0, y: 0 };
     const x0 = cam.x - W / 2 - 40, y0 = cam.y - H / 2 - 40, x1 = cam.x + W / 2 + 40, y1 = cam.y + H / 2 + 40;
     this.view = { x0, y0, x1, y1 };
+    this._buildLit(game, cam, W, H);
 
     // far sky (gradient + nebula + far stars). Soft, so on lower quality tiers it is
     // rendered at half resolution into one opaque layer and blitted once.
@@ -860,6 +861,37 @@ export class FX {
     ctx.globalAlpha = 1;
   }
 
+  /** World-space circles the darkness layer cuts open this frame (player starlight, moon glow,
+   *  the temporary lights drawLighting will use). Built once per frame in drawBackground. */
+  _buildLit(game, cam, W, H) {
+    const L = (this._lit ||= []);
+    L.length = 0;
+    const p = game.player;
+    if (p) {
+      const lr = p.lightRadius;
+      L.push(p.x, p.y, (typeof lr === 'number' && isFinite(lr) && lr > 0 ? lr : 250) * 1.05);
+    }
+    const m = this._moonPos(game);
+    L.push(m.x + cam.x - W / 2, m.y + cam.y - H / 2, m.r * 3.2);
+    const nl = this.q.cutLights, ls = this.lights;
+    for (let i = Math.max(0, ls.length - nl); i < ls.length; i++) {
+      const o = ls[i];
+      L.push(o.x, o.y, o.r * (0.7 + 0.3 * o.life / o.max));
+    }
+  }
+  /** False when (x,y) with radius pad lies entirely under the full darkness, so things drawn there
+   *  before drawLighting are practically invisible (enemies.js skips their bodies; the threat
+   *  overlay draws their rims above the darkness instead). */
+  isLit(x, y, pad = 0) {
+    const L = this._lit;
+    if (!L || !L.length) return true;
+    for (let i = 0; i < L.length; i += 3) {
+      const dx = x - L[i], dy = y - L[i + 1], r = L[i + 2] + pad;
+      if (dx * dx + dy * dy < r * r) return true;
+    }
+    return false;
+  }
+
   _moonPos(game) {
     const W = game.width, H = game.height;
     const cam = game.camera || { x: 0, y: 0 };
@@ -920,6 +952,13 @@ export class FX {
 
     const P = this.parts;
     if (P.length) {
+      // Readability: the musou storm must not bury nightmares and their tears. The more particles
+      // there are, the fainter/smaller the purely decorative ones get, and petals/feathers are
+      // capped per quality tier (threats themselves are re-drawn above this layer by enemies.js).
+      const clutter = clamp01((P.length - 300) / (this.q.parts * 0.6));
+      const decoA = 0.85 * (1 - 0.45 * clutter);
+      const glitA = 1 - 0.35 * clutter, glitS = 1 - 0.2 * clutter;
+      let deco = this.q.deco;
       ctx.save();
       // rings + petals + feathers (normal blend, soft)
       for (let i = 0; i < P.length; i++) {
@@ -949,8 +988,9 @@ export class FX {
         const k = p.kind;
         if (k !== K_FEATHER && k !== K_PETAL) continue;
         if (!inView(p.x, p.y, 20)) continue;
+        if (--deco < 0) break;
         const lf = p.life / p.max;
-        ctx.globalAlpha = Math.min(1, lf * 2.5) * 0.85;
+        ctx.globalAlpha = Math.min(1, lf * 2.5) * decoA;
         const feather = k === K_FEATHER;
         const spr = p.spr || (p.spr = feather ? featherSprite(p.color) : petalSprite(p.color));
         const sc = p.size / (feather ? 16 : 14);
@@ -974,12 +1014,12 @@ export class FX {
         if (!inView(p.x, p.y, k === K_METEOR ? 300 : 30)) continue;
         const lf = p.life / p.max;
         if (k === K_DOT) {
-          const s = p.size * (0.4 + lf * 0.9);
-          ctx.globalAlpha = Math.min(1, lf * 1.6) * 0.8;
+          const s = p.size * (0.4 + lf * 0.9) * glitS;
+          ctx.globalAlpha = Math.min(1, lf * 1.6) * 0.8 * glitA;
           ctx.drawImage(p.spr || (p.spr = glowSprite(p.color)), p.x - s, p.y - s, s * 2, s * 2);
         } else if (k === K_STAR) {
-          const s = p.size * (0.5 + 0.5 * Math.sin(Math.min(1, (1 - lf) * 4) * Math.PI * 0.5 + 0.0)) * (0.5 + lf);
-          ctx.globalAlpha = Math.min(1, lf * 2);
+          const s = p.size * (0.5 + 0.5 * Math.sin(Math.min(1, (1 - lf) * 4) * Math.PI * 0.5 + 0.0)) * (0.5 + lf) * glitS;
+          ctx.globalAlpha = Math.min(1, lf * 2) * glitA;
           const c = Math.cos(p.rot), sn = Math.sin(p.rot);
           ctx.setTransform(M.a * c + M.c * sn, M.b * c + M.d * sn, -M.a * sn + M.c * c, -M.b * sn + M.d * c, M.a * p.x + M.c * p.y + M.e, M.b * p.x + M.d * p.y + M.f);
           ctx.drawImage(p.spr || (p.spr = starSprite(p.color)), -s, -s, s * 2, s * 2);
@@ -1115,7 +1155,8 @@ export class FX {
     o.setTransform(ds, 0, 0, ds, 0, 0);
     o.globalCompositeOperation = 'source-over';
     o.clearRect(0, 0, W, H);
-    o.fillStyle = 'rgba(11,10,31,0.84)';
+    // a touch lighter than pitch-black so nightmares' silhouettes stay readable just outside the light
+    o.fillStyle = 'rgba(11,10,31,0.8)';
     o.fillRect(0, 0, W, H);
 
     o.globalCompositeOperation = 'destination-out';
