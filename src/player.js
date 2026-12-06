@@ -1,5 +1,5 @@
 // 戦闘エージェント: ネム（操作・星明かり・被弾）
-import { updatePlayerWeapons, drawPlayerWeapons, drawOrbitals, performDash, onPlayerHurt } from './weapons.js';
+import { updatePlayerWeapons, drawPlayerWeapons, drawOrbitals, performDash, predictDash, dashReach, onPlayerHurt, sfx } from './weapons.js';
 import { drawNemu, drawMofu, sayLine } from './characters.js';
 import { TAU, clamp } from './util.js';
 
@@ -44,6 +44,8 @@ export class Player {
     this.maxDashCharges = this.stats.maxDashCharges;
     this.dashCharges = this.maxDashCharges;
     this.chargeProgress = 0;   // 次のチャージまでの進捗 0..1（UI 用）
+    this.dashFail = 0;         // チャージ切れで突進しようとした直後の表示（実時間秒）
+    this.pipPulse = [];        // チャージ i が溜まった瞬間の「ぽわっ」（実時間秒）
     this.stillTime = 0;
     this.awakeTimer = 0; this.awakeTier = 0; this._bossAwake = false;
     this.hurtTimer = 0;
@@ -65,7 +67,12 @@ export class Player {
     this.maxDashCharges = maxC;
     if (this.dashCharges < maxC) {
       this.chargeProgress += wdt / Math.max(0.05, s.dashChargeTime);
-      while (this.chargeProgress >= 1 && this.dashCharges < maxC) { this.chargeProgress -= 1; this.dashCharges++; }
+      while (this.chargeProgress >= 1 && this.dashCharges < maxC) {
+        this.chargeProgress -= 1; this.dashCharges++;
+        this.pipPulse[this.dashCharges - 1] = PIP_PULSE;
+        // 空っぽから 1 つ溜まった瞬間だけ知らせる（audio 側に 'dashReady' があれば鳴る）
+        if (this.dashCharges === 1) sfx(game, 'dashReady', 0.2);
+      }
     }
     if (this.dashCharges >= maxC) { this.dashCharges = maxC; this.chargeProgress = 0; }
 
@@ -94,6 +101,8 @@ export class Player {
     this.invuln = Math.max(0, this.invuln - dt);
     this.dashGrace = Math.max(0, this.dashGrace - dt);
     this.hurtTimer = Math.max(0, this.hurtTimer - dt);
+    this.dashFail = Math.max(0, this.dashFail - dt);
+    for (let i = 0; i < this.pipPulse.length; i++) if (this.pipPulse[i] > 0) this.pipPulse[i] = Math.max(0, this.pipPulse[i] - dt);
     if (s.regen > 0) this.heal(s.regen * wdt);
 
     // 静止 6 秒で寝言
@@ -146,23 +155,6 @@ export class Player {
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.ellipse(x, y + 16, 40, 15, 0, 0, TAU); ctx.fill();
 
-    // 突進の予告線（止まった世界で狙いを読む）
-    if (!this.dashing && game.state === 'playing') {
-      const mw = game.mouseWorld;
-      const d = Math.hypot(mw.x - x, mw.y - y);
-      const len = clamp(d, 90, Math.max(90, this.stats.dashRange));
-      const ex = x + Math.cos(this.aimAngle) * len, ey = y + Math.sin(this.aimAngle) * len;
-      const ok = this.dashCharges >= 1;
-      const still = 1 - clamp(game.timeScale ?? 1, 0, 1);
-      const al = (ok ? 0.16 : 0.07) + still * 0.14;
-      ctx.strokeStyle = ok ? `rgba(255,246,216,${al})` : `rgba(203,184,240,${al})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([4, 7]);
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ex, ey); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath(); ctx.arc(ex, ey, 5, 0, TAU); ctx.stroke();
-    }
-
     drawPlayerWeapons(ctx, this, game);
 
     let state = 'idle';
@@ -177,20 +169,7 @@ export class Player {
 
     drawOrbitals(ctx, this, game, drawMofu);
 
-    // チャージ残数：小さな星
-    const n = this.maxDashCharges;
-    const sp = 11, y0 = y + 30;
-    for (let i = 0; i < n; i++) {
-      const cx = x + (i - (n - 1) / 2) * sp;
-      const full = i < this.dashCharges;
-      const partial = i === this.dashCharges ? this.chargeProgress : 0;
-      starPath(ctx, cx, y0, 4.2, 1.8);
-      if (full) { ctx.fillStyle = '#fff6d8'; ctx.fill(); }
-      else {
-        ctx.fillStyle = `rgba(203,184,240,${0.15 + partial * 0.55})`; ctx.fill();
-        ctx.strokeStyle = 'rgba(203,184,240,0.5)'; ctx.lineWidth = 1; ctx.stroke();
-      }
-    }
+    // 突進のチャージと届く範囲は暗がりの上に drawPlayerOverlay で描く
   }
 }
 
@@ -203,4 +182,177 @@ function starPath(ctx, x, y, R, r) {
     if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
   }
   ctx.closePath();
+}
+
+// ---- 突進のチャージと届く範囲（暗がり・時間停止のもやの上に描く） --------------------
+const PIP_PULSE = 0.4;   // チャージが溜まった瞬間の演出（実時間秒）
+const GOLD = '255,246,216', LAV = '203,184,240', PINK = '255,143,174';
+
+/**
+ * game.js が fx.drawLighting の後にワールド座標で呼ぶ。
+ * 足元の星 = 突進チャージ（溜まった星は明るく、溜まり中は周りの弧が伸びる）、
+ * 届く範囲の円と着地点（PC はマウス、タッチは指を置いた場所）。
+ */
+export function drawPlayerOverlay(ctx, game) {
+  const p = game.player;
+  if (!p || game.state !== 'playing' || p.light <= 0) return;
+  const touch = !!game.input?.usingTouch;
+  ctx.save();
+  ctx.lineCap = 'round';
+  drawReach(ctx, p, game, touch);
+  drawChargePips(ctx, p, game, touch);
+  ctx.restore();
+}
+
+function drawReach(ctx, p, game, touch) {
+  if (p.dashing) return;
+  const t = game.realTime || 0;
+  const still = 1 - clamp(game.timeScale ?? 1, 0, 1);   // 止まっているほど少し濃く
+  const range = dashReach(p);
+  const ok = p.dashCharges >= 1;
+  const fail = p.dashFail > 0 ? p.dashFail / 0.45 : 0;
+
+  // 狙う場所：PC はマウス、タッチは「今離せば突進になる指」
+  let target = null, fade = 1;
+  if (touch) {
+    const tap = game.input.pendingTap?.();
+    if (tap && !game.ui?.hitPauseButton?.(tap.x, tap.y)) {
+      target = game.screenToWorld(tap.x, tap.y);
+      // 置いた瞬間にふわっと出て、タップ判定の時間切れが近づくと消える
+      fade = Math.min(1, tap.age / 0.06) * Math.min(1, tap.life / 0.25);
+    }
+  } else target = game.mouseWorld;
+  const pr = target ? predictDash(p, game, target.x, target.y) : null;
+
+  // 届く範囲の円（タッチは常に、PC は控えめに）
+  const ringA = (touch ? 0.13 : 0.07) + still * (touch ? 0.1 : 0.08) + (pr ? 0.05 * fade : 0);
+  ctx.strokeStyle = `rgba(${LAV},${ringA})`;
+  ctx.lineWidth = touch ? 2 : 1.5;
+  ctx.setLineDash([3, 9]);
+  ctx.lineDashOffset = -t * 6;
+  ctx.beginPath(); ctx.arc(p.x, p.y, range, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  if (!pr) return;
+
+  const ang = Math.atan2(pr.ny, pr.nx);
+  const col = ok ? GOLD : (fail > 0 ? PINK : LAV);
+  const k = fade * (ok ? 1 : 0.6);
+  // 狙った方向の円の縁を明るく（ここまで届く）
+  ctx.strokeStyle = `rgba(${col},${(0.3 + still * 0.2) * k})`;
+  ctx.lineWidth = touch ? 3 : 2.5;
+  ctx.beginPath(); ctx.arc(p.x, p.y, range, ang - 0.22, ang + 0.22); ctx.stroke();
+
+  // 突進の帯（当たり幅）と中心の点線
+  const ex = pr.ex, ey = pr.ey, bx = p.x + pr.nx * pr.base, by = p.y + pr.ny * pr.base;
+  ctx.strokeStyle = `rgba(${ok ? '233,220,255' : LAV},${(ok ? 0.08 + still * 0.07 : 0.05) * fade})`;
+  ctx.lineWidth = p.stats.dashWidth;
+  ctx.beginPath(); ctx.moveTo(p.x + pr.nx * 18, p.y + pr.ny * 18); ctx.lineTo(bx, by); ctx.stroke();
+  ctx.strokeStyle = `rgba(${col},${(0.22 + still * 0.18) * k})`;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([4, 7]);
+  ctx.lineDashOffset = -t * 30;
+  ctx.beginPath(); ctx.moveTo(p.x + pr.nx * 16, p.y + pr.ny * 16); ctx.lineTo(bx, by); ctx.stroke();
+  ctx.setLineDash([]);
+  // 斬り抜け：大きな悪夢の向こう側まで伸びる分
+  if (pr.len > pr.base + 1) {
+    ctx.strokeStyle = `rgba(255,217,138,${(0.35 + still * 0.2) * k})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(ex, ey); ctx.stroke();
+  }
+  // 範囲の外を狙っているときは、届かない残りを薄く
+  if (pr.d > pr.range + 6) {
+    ctx.strokeStyle = `rgba(${LAV},${0.12 * fade})`;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1, 6]);
+    ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(target.x, target.y); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // 着地点：足元の影＋回るきらめき
+  const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+  const mr = touch ? 15 : 12;
+  const shake = fail > 0 ? Math.sin(t * 70) * 3 * fail : 0;
+  const mx = ex + shake, my = ey;
+  ctx.fillStyle = `rgba(${col},${(ok ? 0.12 + pulse * 0.06 : 0.06) * fade})`;
+  ctx.beginPath(); ctx.ellipse(mx, my + 14, mr * 1.4, mr * 0.55, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = `rgba(${col},${(ok ? 0.75 : 0.45) * fade})`;
+  ctx.lineWidth = 2;
+  if (!ok) ctx.setLineDash([3, 4]);
+  ctx.beginPath(); ctx.arc(mx, my, mr, 0, TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  const rot = t * 1.6;
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 4; i++) {
+    const a = rot + i * Math.PI / 2;
+    const r0 = mr + 3, r1 = mr + (ok ? 8 + pulse * 2 : 6);
+    ctx.beginPath();
+    ctx.moveTo(mx + Math.cos(a) * r0, my + Math.sin(a) * r0);
+    ctx.lineTo(mx + Math.cos(a) * r1, my + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+  if (ok) {
+    ctx.fillStyle = `rgba(${GOLD},${0.9 * fade})`;
+    starPath(ctx, mx, my, 4, 1.7); ctx.fill();
+  } else {
+    // チャージ切れ：着地点に次のチャージまでの弧
+    ctx.strokeStyle = `rgba(${fail > 0 ? PINK : GOLD},${0.85 * fade})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(mx, my, mr - 4, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(p.chargeProgress, 0, 1)); ctx.stroke();
+  }
+}
+
+function drawChargePips(ctx, p, game, touch) {
+  const t = game.realTime || 0;
+  const n = p.maxDashCharges;
+  const R = touch ? 8 : 6.2;
+  const sp = R * 2.7;
+  const fail = p.dashFail > 0 ? p.dashFail / 0.45 : 0;
+  const shake = fail > 0 ? Math.sin(t * 70) * 3.5 * fail : 0;
+  const x0 = p.x + shake, y0 = p.y + (touch ? 38 : 35);
+  const lowFx = !!game.fx?.lowFx;
+  for (let i = 0; i < n; i++) {
+    const cx = x0 + (i - (n - 1) / 2) * sp;
+    const full = i < p.dashCharges;
+    const charging = i === p.dashCharges;
+    const pu = (p.pipPulse[i] || 0) / PIP_PULSE;       // 1 → 0
+    const s = 1 + pu * 0.55;
+    if (full) {
+      // 溜まった星：明るく、ほのかに光る
+      if (!lowFx || pu > 0) {
+        ctx.fillStyle = `rgba(${GOLD},${0.22 + pu * 0.35})`;
+        ctx.beginPath(); ctx.arc(cx, y0, R * (1.9 + pu), 0, TAU); ctx.fill();
+      }
+      starPath(ctx, cx, y0, R * s, R * 0.45 * s);
+      ctx.fillStyle = fail > 0 ? `rgb(255,${200 + 46 * (1 - fail) | 0},${210 + 6 * (1 - fail) | 0})` : '#fff6d8';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1; ctx.stroke();
+      if (pu > 0) {
+        // 溜まった瞬間の輪
+        ctx.strokeStyle = `rgba(${GOLD},${pu * 0.8})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, y0, R * (1.2 + (1 - pu) * 2.2), 0, TAU); ctx.stroke();
+      }
+    } else {
+      // 空の星：暗い影の上に薄い線。チャージ切れで突進しようとすると赤く
+      starPath(ctx, cx, y0, R, R * 0.45);
+      ctx.fillStyle = fail > 0 ? `rgba(${PINK},${0.25 + 0.35 * fail})` : 'rgba(30,24,60,0.55)';
+      ctx.fill();
+      ctx.strokeStyle = fail > 0 ? `rgba(${PINK},${0.6 + 0.4 * fail})` : `rgba(${LAV},0.55)`;
+      ctx.lineWidth = 1.2; ctx.stroke();
+      if (charging) {
+        // 溜まり中：周りの弧が時計回りに伸びる＋星が下から満ちる
+        const k = clamp(p.chargeProgress, 0, 1);
+        ctx.strokeStyle = `rgba(${LAV},0.3)`;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(cx, y0, R + 3, 0, TAU); ctx.stroke();
+        ctx.strokeStyle = `rgba(${GOLD},${0.75 + 0.25 * k})`;
+        ctx.beginPath(); ctx.arc(cx, y0, R + 3, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke();
+        ctx.save();
+        starPath(ctx, cx, y0, R, R * 0.45); ctx.clip();
+        ctx.fillStyle = `rgba(${GOLD},0.55)`;
+        ctx.fillRect(cx - R, y0 + R - 2 * R * k, 2 * R, 2 * R * k);
+        ctx.restore();
+      }
+    }
+  }
 }

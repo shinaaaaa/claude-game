@@ -31,7 +31,27 @@ export const input = {
     return { x, y };
   },
   endFrame() { this.pressed.clear(); this.mouse.clicked = false; },
+  /**
+   * The newest finger that is still down and would become a tap (dash) if released now.
+   * -> {x, y, age (sec), life (0..1 of the tap window left)} in logical screen px, or null.
+   */
+  pendingTap() {
+    const now = performance.now(), st = this.stick;
+    let best = null;
+    for (const [id, r] of touches) {
+      if (r.moved || (st.active && st.id === id)) continue;
+      const age = now - r.t;
+      if (age >= TAP_WINDOW) continue;
+      if (!best || r.t > best.t) best = r;
+    }
+    if (!best) return null;
+    const age = now - best.t;
+    return { x: best.x, y: best.y, age: age / 1000, life: 1 - age / TAP_WINDOW };
+  },
 };
+// id -> {sx, sy, x, y, t, moved}; module level so pendingTap() can read it
+const touches = new Map();
+const TAP_WINDOW = TAP_MAX_TIME * 3; // ms: a release later than this is not a tap
 
 export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
   let gestured = false;
@@ -44,7 +64,7 @@ export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
     gesture();
   });
   window.addEventListener('keyup', (e) => input.keys.delete(e.code));
-  window.addEventListener('blur', () => { input.keys.clear(); input.stick.active = false; });
+  window.addEventListener('blur', () => { input.keys.clear(); input.stick.active = false; touches.clear(); });
   canvas.addEventListener('mousemove', (e) => { input.mouse.x = lx(e.clientX); input.mouse.y = lx(e.clientY); });
   canvas.addEventListener('mousedown', (e) => {
     input.usingTouch = false;
@@ -55,13 +75,12 @@ export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ---- touch ----
-  const touches = new Map(); // id -> {sx, sy, t, moved}
   const opts = { passive: false };
   canvas.addEventListener('touchstart', (e) => {
     e.preventDefault(); input.usingTouch = true; gesture();
     for (const t of e.changedTouches) {
       const x = lx(t.clientX), y = lx(t.clientY);
-      touches.set(t.identifier, { sx: x, sy: y, t: performance.now(), moved: false });
+      touches.set(t.identifier, { sx: x, sy: y, x, y, t: performance.now(), moved: false });
       input.mouse.x = x; input.mouse.y = y; // hover position for UI highlight
     }
   }, opts);
@@ -71,6 +90,7 @@ export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
     for (const t of e.changedTouches) {
       const rec = touches.get(t.identifier); if (!rec) continue;
       const x = lx(t.clientX), y = lx(t.clientY);
+      rec.x = x; rec.y = y;
       if (!rec.moved && Math.hypot(x - rec.sx, y - rec.sy) > TAP_MAX_MOVE && !st.active) {
         rec.moved = true;
         st.active = true; st.id = t.identifier; st.ox = rec.sx; st.oy = rec.sy;
@@ -89,7 +109,7 @@ export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
     for (const t of e.changedTouches) {
       const rec = touches.get(t.identifier); touches.delete(t.identifier);
       if (st.active && st.id === t.identifier) { st.active = false; st.id = null; continue; }
-      if (rec && !rec.moved && performance.now() - rec.t < TAP_MAX_TIME * 3) {
+      if (rec && !rec.moved && performance.now() - rec.t < TAP_WINDOW) {
         input.mouse.x = lx(t.clientX); input.mouse.y = lx(t.clientY);
         input.mouse.clicked = true; // a tap acts like a click
       }

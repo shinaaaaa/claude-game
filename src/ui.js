@@ -592,10 +592,17 @@ export class UI {
     const maxC = Math.max(1, Math.round(p.maxDashCharges ?? p.stats?.maxDashCharges ?? 3));
     const cur = clamp(p.dashCharges ?? maxC, 0, maxC);
     const py = y + 58;
+    // チャージ切れで突進しようとした直後：空のまくらが赤く震える（足元の星と同じ合図）
+    const fail = (p.dashFail ?? 0) > 0 ? clamp(p.dashFail / 0.45, 0, 1) : 0;
+    const shx = fail ? Math.sin(this.t * 70) * 2.5 * fail : 0;
     for (let i = 0; i < maxC; i++) {
       const cx = bx + 13 + i * 30;
       const fill = i < Math.floor(cur) ? 1 : i === Math.floor(cur) ? clamp((cur % 1) || (p.chargeProgress ?? 0), 0, 0.999) : 0;
-      this.drawPillow(ctx, cx, py, 12, fill);
+      this.drawPillow(ctx, cx + shx, py, 12, fill);
+      if (fail && fill < 1) {
+        ctx.strokeStyle = `rgba(255,143,174,${0.5 + 0.5 * fail})`; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(cx + shx, py, 15, 10.5, 0, 0, TAU); ctx.stroke();
+      }
     }
     ctx.restore();
   }

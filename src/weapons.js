@@ -174,17 +174,13 @@ export class EnemyBullet {
 export function performDash(p, game, tx, ty) {
   if (p.dashing) { p.dashBuffer = { x: tx, y: ty }; return false; }
   if (p.dashCharges < 1) {
+    p.dashFail = 0.45; // チャージ切れ：足元の星とHUDのまくらが赤く震える（実時間）
     sfx(game, 'noCharge', 0.2);
     game.fx.floatText?.(p.x, p.y - 34, 'すぅ…', '#cbb8f0', 12);
     return false;
   }
   p.dashCharges -= 1;
-  let dx = tx - p.x, dy = ty - p.y;
-  let d = Math.hypot(dx, dy);
-  if (d < 1) { dx = p.facing || 1; dy = 0; d = 1; }
-  const nx = dx / d, ny = dy / d;
-  let len = clamp(d, MIN_DASH, Math.max(MIN_DASH, p.stats.dashRange));
-  len = passThrough(p, game, nx, ny, len);
+  const { nx, ny, len } = predictDash(p, game, tx, ty);
   p.dash = {
     sx: p.x, sy: p.y, ex: p.x + nx * len, ey: p.y + ny * len, nx, ny,
     t: 0, dur: clamp(0.08 + (len / 260) * 0.03, 0.08, 0.12), hit: new Set(), hits: 0,
@@ -196,6 +192,24 @@ export function performDash(p, game, tx, ty) {
   sfx(game, 'slash', 0.03);
   game.fx.slashTrail?.(p.x, p.y, p.dash.ex, p.dash.ey, p.stats.dashWidth, '#e9dcff');
   return true;
+}
+
+/** 突進の最大距離（強化込み） */
+export function dashReach(p) { return Math.max(MIN_DASH, p.stats.dashRange); }
+
+/**
+ * (tx,ty) へ突進したときの着地点の予測（performDash と同じ計算）。
+ * 戻り値: {nx, ny, d: 狙った距離, base: 斬り抜け前の距離, len: 実際の距離, ex, ey, range}
+ */
+export function predictDash(p, game, tx, ty) {
+  let dx = tx - p.x, dy = ty - p.y;
+  let d = Math.hypot(dx, dy);
+  if (d < 1) { dx = p.facing || 1; dy = 0; d = 1; }
+  const nx = dx / d, ny = dy / d;
+  const range = dashReach(p);
+  const base = clamp(d, MIN_DASH, range);
+  const len = passThrough(p, game, nx, ny, base);
+  return { nx, ny, d, base, len, ex: p.x + nx * len, ey: p.y + ny * len, range };
 }
 
 /** 斬り抜け：突進の終点が悪夢（特にボス）の体の中なら、向こう側まで突き抜ける */

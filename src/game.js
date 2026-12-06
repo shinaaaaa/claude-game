@@ -1,6 +1,6 @@
 import { input, attachInput, drawStick } from './input.js';
 import { compact, dist2 } from './util.js';
-import { Player } from './player.js';
+import { Player, drawPlayerOverlay } from './player.js';
 import { WaveDirector, drawTelegraphs } from './enemies.js';
 import { FX } from './fx.js';
 import { AudioManager } from './audio.js';
@@ -353,6 +353,7 @@ export class Game {
       ctx.save();
       ctx.translate(Math.round(this.width / 2 - this.camera.x + sh.x), Math.round(this.height / 2 - this.camera.y + sh.y));
       drawTelegraphs(ctx, this);
+      drawPlayerOverlay(ctx, this); // dash charges + reach at Nemu's feet
       ctx.restore();
       this.fx.drawScreen(ctx, this);
       this.ui.drawHUD(ctx);
