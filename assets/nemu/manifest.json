@@ -1,48 +1,46 @@
 {
   "version": 1,
-  "note": "Colab（colab/nemu_lab.ipynb）で生成した立ち絵とちびキャラ。無い表情はプログラム描画にフォールバック。",
+  "note": "Colab（colab/nemu_lab.ipynb）で生成した立ち絵とちびキャラ。無い表情はプログラム描画にフォールバック。 framing = 顔の中心（画像の幅・高さに対する割合）と頭の高さ。説明は src/characters.js。",
+  "framing": {
+    "faceX": 0.47,
+    "faceY": 0.25,
+    "headH": 0.3
+  },
   "expressions": {
     "sleepy": {
       "file": "nemu_sleepy.webp",
       "w": 763,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     },
     "smile": {
       "file": "nemu_smile.webp",
       "w": 771,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     },
     "happy": {
       "file": "nemu_happy.webp",
       "w": 766,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     },
     "pout": {
       "file": "nemu_pout.webp",
       "w": 772,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     },
     "teary": {
       "file": "nemu_teary.webp",
       "w": 772,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     },
     "surprised": {
       "file": "nemu_surprised.webp",
       "w": 771,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     },
     "awake": {
       "file": "nemu_awake.webp",
       "w": 765,
-      "h": 900,
-      "faceY": 1.05
+      "h": 900
     }
   },
   "sprites": {

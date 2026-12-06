@@ -1,12 +1,12 @@
 // Offline support: cache every game file; serve from cache, refresh in the background.
-const CACHE = 'nemu-v7';
+const CACHE = 'nemu-v8';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './src/main.js', './src/game.js', './src/input.js', './src/util.js', './src/player.js', './src/weapons.js',
   './src/enemies.js', './src/pickups.js', './src/upgrades.js', './src/ui.js', './src/fx.js', './src/audio.js',
   './src/characters.js', './src/save.js',
   './src/render/renderer.js', './src/render/textures.js', './src/render/atlas.js', './src/render/batch.js', './src/render/gfx.js',
-  './src/render/world.js', './src/render/entities.js', './src/render/fxview.js', './src/render/overlay.js', './vendor/pixi.min.mjs',
+  './src/render/world.js', './src/render/entities.js', './src/render/fxview.js', './src/render/overlay.js', './src/render/hud.js', './src/render/uiart.js', './vendor/pixi.min.mjs',
   './assets/nemu/manifest.json', './assets/nemu/sprite_idle.png', './assets/nemu/sprite_run.png', './assets/nemu/nemu_sleepy.webp', './assets/nemu/nemu_smile.webp', './assets/nemu/nemu_happy.webp', './assets/nemu/nemu_pout.webp', './assets/nemu/nemu_teary.webp', './assets/nemu/nemu_surprised.webp', './assets/nemu/nemu_awake.webp',
 ];
 self.addEventListener('install', (e) => {

@@ -17,6 +17,9 @@ const DANGER = '#ff3355';
 const DANGER_HOT = '#ffd9e0';   // 敵弾の芯のハイライト
 const DANGER_INK = '#14040e';   // 危険色の下に敷く暗い縁
 const TELE = '255,51,85';       // テレグラフ色 (rgb) = DANGER
+// 雑魚の縁取りの色：明るい紅（敵弾・テレグラフ・大きい悪夢・すぐ近くの悪夢）と区別できる、暗いワイン色。
+// 群れが画面を埋めても全体が赤く染まらないようにする（描画だけの色。当たり判定や強さには関係しない）
+const DANGER_WINE = '#c2416b';
 
 const DEFS = {
   sheep:    { r: 15, hp: 26, speed: 68, xp: 1, dmg: 8, mass: 1 },
@@ -983,6 +986,9 @@ function paintRim(g, type, r, kind) {
   if (kind === 'f') {
     g.globalAlpha = 0.85; g.fillStyle = WHITE; g.fill(P);
     g.globalAlpha = 1; g.strokeStyle = WHITE; g.lineWidth = 2.2; g.stroke(P);
+  } else if (kind === 'w') {
+    g.globalAlpha = 0.45; g.strokeStyle = DANGER_INK; g.lineWidth = 3.2; g.stroke(P);
+    g.globalAlpha = 0.95; g.strokeStyle = DANGER_WINE; g.lineWidth = 1.4; g.stroke(P);
   } else {
     const big = kind === 'e';
     g.globalAlpha = big ? 0.65 : 0.55; g.strokeStyle = DANGER_INK; g.lineWidth = big ? 6.5 : 4; g.stroke(P);
@@ -1019,22 +1025,33 @@ export function forEachThreatRim(game, put) {
   const c = game.camera, hw = game.width / 2 + 60, hh = game.height / 2 + 60;
   const now = game.realTime || 0;
   const p = game.player;
-  let near2 = 260 * 1.15;
-  if (p) { const lr = p.lightRadius; if (typeof lr === 'number' && lr > 0) near2 = lr * 1.15; }
-  near2 *= near2;
+  let lr = 260;
+  if (p) { const v = p.lightRadius; if (typeof v === 'number' && v > 0) lr = v; }
+  // 雑魚：すぐ近く（ぶつかりそう）は明るい紅、それより外は細いワイン色で、ネムから離れるほど淡く
+  const hot = Math.max(95, lr * 0.38), far = lr * 1.35;
+  const hot2 = hot * hot, far2 = far * far, near2 = (lr * 1.15) * (lr * 1.15);
   // 最低画質では、遠くの闇の中の雑魚は縁を省く（目の光と少し明るい闇で読める）
   const farRims = !(game.fx && game.fx.qLevel === 0);
+  // 群れが多いほど遠くの縁を少し控えめに（画面が赤く染まらないように）
+  let onScreen = 0;
+  for (const e of E) if (!e.dead && Math.abs(e.x - c.x) < hw && Math.abs(e.y - c.y) < hh) onScreen++;
+  const crowd = 1 - 0.3 * Math.min(1, Math.max(0, (onScreen - 40) / 80));
   for (const e of E) {
     if (e.dead) continue;
     if (Math.abs(e.x - c.x) > hw + e.r || Math.abs(e.y - c.y) > hh + e.r) continue;
     if (e.isBoss) { res.boss = e; continue; }
     const elite = isElite(e);
-    const near = elite || !p || dist2(e.x, e.y, p.x, p.y) < near2;
+    const d2 = p ? dist2(e.x, e.y, p.x, p.y) : 0;
+    const near = elite || d2 < near2;
     const flashing = e.flashUntil > 0 && now < e.flashUntil + 0.05;
     if (!near && !farRims && !flashing) continue;
     const pose = rimPose(e, _pose);
-    if (elite) (res.halo ||= []).push(e);
-    put(e, elite ? 'e' : 'n', near ? 1 : 0.6, pose);
+    if (elite) { (res.halo ||= []).push(e); put(e, 'e', 1, pose); }
+    else if (d2 < hot2) put(e, 'n', 1, pose);
+    else {
+      const k = d2 >= far2 ? 1 : (Math.sqrt(d2) - hot) / (far - hot);
+      put(e, 'w', (1 - 0.45 * k) * crowd, pose);
+    }
     if (flashing) put(e, 'f', 1, pose);
   }
   return res;

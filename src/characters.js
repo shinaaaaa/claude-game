@@ -2313,15 +2313,46 @@ export function sayLine(game, key) {
 
 // ---------------------------------------------------------------------------
 // Illustrated portraits (optional). If assets/nemu/manifest.json exists (made by
-// colab/nemu_portraits.ipynb), those PNGs are used for drawNemuPortrait; any
+// colab/nemu_lab.ipynb), those images are used for drawNemuPortrait / drawNemuFramed; any
 // missing expression falls back to the vector drawing above.
-// manifest: { expressions: { smile: { file, w, h, faceY? }, ... },
-//             sprites: { idle|run|dash|hurt: { file, footY?, scale? } } }  (in-game chibi)
-//   faceY (optional) = face centre height from the feet as a fraction of h.
-const VECTOR_FACE_Y = 0.89;
+// manifest: {
+//   framing?: { faceX, faceY, headH },          // defaults for every expression (fractions of the image)
+//   expressions: { smile: { file, w, h, framing? }, ... },
+//   sprites: { idle|run|dash|hurt: { file, footY?, scale? } } }  (in-game chibi)
+// framing: where the face is in the image, so every screen can frame the face the same way.
+//   faceX, faceY = face centre (between the eyes and the mouth) as a fraction of width / height from the top-left,
+//   headH        = head height (hair top to chin) as a fraction of the image height.
+//   The chibi expression set: faceX ≈ 0.47, faceY ≈ 0.25, headH ≈ 0.30. faceX is re-measured from the
+//   alpha channel at load (centre of the hair silhouette around the head) when the browser allows it.
+const VECTOR_FACE_Y = 0.89;   // vector portrait: face centre height above the feet, as a fraction of h
+const VECTOR_HEAD_H = 0.15;   // vector portrait: head height as a fraction of h
+const DEFAULT_FRAMING = { faceX: 0.47, faceY: 0.25, headH: 0.3 };
 const portraitImages = {};
 const spriteImages = {};
-export const portraitArt = { loaded: false, expressions: portraitImages };
+/** version は絵が読み込まれるたびに増える（焼き込みキャッシュの鍵に使う） */
+export const portraitArt = { loaded: false, version: 0, expressions: portraitImages };
+
+/** 頭のまわり（上から 4〜14%）の不透明な幅の中心 → 顔の横位置 */
+function measureFaceX(img, fallback) {
+  try {
+    const w = 96, h = Math.round(96 * img.naturalHeight / img.naturalWidth);
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(img, 0, 0, w, h);
+    const y0 = Math.floor(h * 0.04), y1 = Math.ceil(h * 0.14);
+    const d = g.getImageData(0, y0, w, y1 - y0).data;
+    let sum = 0, n = 0;
+    for (let y = 0; y < y1 - y0; y++) {
+      let a = -1, b = -1;
+      for (let x = 0; x < w; x++) if (d[(y * w + x) * 4 + 3] > 128) { if (a < 0) a = x; b = x; }
+      if (a >= 0) { sum += (a + b + 1) / 2; n++; }
+    }
+    if (!n) return fallback;
+    const fx = sum / n / w;
+    return Math.abs(fx - fallback) < 0.1 ? fx : fallback;
+  } catch { return fallback; }
+}
+
 (async () => {
   try {
     if (typeof fetch === 'undefined' || typeof Image === 'undefined') return;
@@ -2329,9 +2360,16 @@ export const portraitArt = { loaded: false, expressions: portraitImages };
     const res = await fetch(new URL('manifest.json', base));
     if (!res.ok) return;
     const man = await res.json();
+    const def = { ...DEFAULT_FRAMING, ...(man.framing || {}) };
     for (const [name, e] of Object.entries(man.expressions || {})) {
       const img = new Image();
-      img.onload = () => { portraitImages[name] = { img, faceY: e.faceY ?? VECTOR_FACE_Y }; portraitArt.loaded = true; };
+      img.onload = () => {
+        const f = { ...def, ...(e.framing || {}) };
+        if (!(e.framing && e.framing.faceX != null)) f.faceX = measureFaceX(img, f.faceX);
+        portraitImages[name] = { img, ...f };
+        portraitArt.loaded = true;
+        portraitArt.version++;
+      };
       img.src = new URL(e.file, base).href;
     }
     for (const [name, e] of Object.entries(man.sprites || {})) {
@@ -2342,20 +2380,44 @@ export const portraitArt = { loaded: false, expressions: portraitImages };
   } catch { /* no illustrated art: keep the vector portrait */ }
 })();
 
+function artFor(expression) {
+  return portraitImages[expression] || (portraitArt.loaded && (portraitImages.sleepy || portraitImages.smile)) || null;
+}
+
+/** 全身の立ち絵。(x,y)=足元中央、h=絵の高さ px */
 export function drawNemuPortrait(ctx, x, y, h, expression = 'sleepy', t = 0) {
-  const art = portraitImages[expression] || (portraitArt.loaded && (portraitImages.sleepy || portraitImages.smile));
+  const art = artFor(expression);
   if (!art) return drawNemuPortraitVector(ctx, x, y, h, expression, t);
-  const { img, faceY } = art;
-  // Scale so the face sits where the vector portrait's face would (callers frame the face at ~0.89h).
-  const k = VECTOR_FACE_Y / faceY;
-  const dh = h * k, dw = dh * (img.naturalWidth / img.naturalHeight);
+  const { img } = art;
+  const dw = h * (img.naturalWidth / img.naturalHeight);
   const breathe = 1 + Math.sin(t * 1.6) * 0.006;
   const sway = Math.sin(t * 0.7) * h * 0.002;
   ctx.save();
   ctx.translate(x + sway, y);
   ctx.scale(1, breathe);
-  ctx.drawImage(img, -dw / 2, -dh, dw, dh);
+  // 顔の中心を x に合わせる（絵ごとの左右のずれを吸収）
+  ctx.drawImage(img, -dw * art.faceX, -h, dw, h);
   ctx.restore();
+}
+
+/** 顔を基準に描く：顔の中心を (cx, cy) に、頭の高さを head px にする（顔アイコン・カットイン・サムネイル用） */
+export function drawNemuFramed(ctx, cx, cy, head, expression = 'sleepy', t = 0) {
+  const art = artFor(expression);
+  if (!art) {
+    const h = head / VECTOR_HEAD_H;
+    return drawNemuPortraitVector(ctx, cx, cy + h * VECTOR_FACE_Y, h, expression, t);
+  }
+  const { img } = art;
+  const h = head / art.headH, w = h * (img.naturalWidth / img.naturalHeight);
+  const breathe = Math.sin(t * 1.6) * head * 0.004;
+  ctx.drawImage(img, cx - w * art.faceX, cy - h * art.faceY + breathe, w, h);
+}
+
+/** 顔の位置（絵の高さに対する割合）。framing を知りたい画面用 */
+export function nemuFraming(expression = 'sleepy') {
+  const a = artFor(expression);
+  return a ? { faceX: a.faceX, faceY: a.faceY, headH: a.headH, aspect: a.img.naturalWidth / a.img.naturalHeight, image: true }
+    : { faceX: 0.5, faceY: 1 - VECTOR_FACE_Y, headH: VECTOR_HEAD_H, aspect: 0.5, image: false };
 }
 
 

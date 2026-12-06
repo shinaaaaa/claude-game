@@ -101,6 +101,43 @@ export class Textures {
       for (let i = steps; i >= 1; i--) { const s = i / steps; g.lineTo(L * s, -prof(s)); }
       g.closePath(); g.fill();
     });
+    // ---- 演出用の焼き込み（加算で重ねて「にじむ光」を作る。実行時のぼかしフィルタは使わない） ----
+    // くっきりした星のきらめき：細く長い 4 本の光芒＋短い斜めの光芒＋柔らかい芯
+    this.sparkle = A.bake('sparkle', 64, 64, 0.5, 0.5, (g) => {
+      g.save(); g.scale(0.42, 0.42); paintGlow(g, 32); g.restore();
+      const ray = (ang, len, w, a) => {
+        g.save(); g.rotate(ang);
+        const gr = g.createLinearGradient(0, 0, len, 0);
+        gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(0.35, `rgba(255,255,255,${a * 0.55})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = gr;
+        g.beginPath(); g.moveTo(0, -w); g.lineTo(len, 0); g.lineTo(0, w); g.closePath(); g.fill();
+        g.restore();
+      };
+      for (let i = 0; i < 4; i++) ray(i * Math.PI / 2 - Math.PI / 2, 31, 2.1, 1);
+      for (let i = 0; i < 4; i++) ray(i * Math.PI / 2 - Math.PI / 4, 13, 1.3, 0.6);
+      g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 2.6, 0, TAU); g.fill();
+    });
+    // 突進の帯の柔らかい光（lens と同じ形で、幅方向にふわっと消える）。柔らかいので小さく焼く：長さ 128、半幅 16
+    this.lensSoft = A.bake('lensSoft', 131, 33, 0, 0.5, (g) => {
+      const L = 128, w = 16, step = 1;
+      const prof = (s) => w * Math.pow(Math.max(0, s), 0.7) * (s > 0.85 ? Math.sqrt(Math.max(0, 1 - (s - 0.85) / 0.15 * 0.6)) : 1);
+      for (let x = 0; x < L + 4; x += step) {
+        const hw = Math.max(0.5, prof(Math.min(1, x / L)));
+        const gr = g.createLinearGradient(0, -hw, 0, hw);
+        gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.3, 'rgba(255,255,255,0.45)');
+        gr.addColorStop(0.5, 'rgba(255,255,255,1)'); gr.addColorStop(0.7, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = gr; g.fillRect(x, -hw, step + 0.3, hw * 2);
+      }
+    });
+    // 衝撃波の柔らかい輪（半径 60 の外周に光の帯。芯は細く明るく、内外へにじむ）。柔らかいので小さく焼いて拡大
+    this.softRing = A.bake('softRing', 128, 128, 0.5, 0.5, (g) => {
+      const R = 64;
+      const gr = g.createRadialGradient(0, 0, 0, 0, 0, R);
+      gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.62, 'rgba(255,255,255,0)');
+      gr.addColorStop(0.8, 'rgba(255,255,255,0.18)'); gr.addColorStop(0.9, 'rgba(255,255,255,0.6)');
+      gr.addColorStop(0.935, 'rgba(255,255,255,1)'); gr.addColorStop(0.96, 'rgba(255,255,255,0.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(-R, -R, R * 2, R * 2);
+    });
     // 暗闇を切り抜く光の形（中心は不透明、ふちは柔らかく）
     this.cut = A.bake('cut', 128, 128, 0.5, 0.5, (g) => {
       const gr = g.createRadialGradient(0, 0, 0, 0, 0, 64);
@@ -249,13 +286,13 @@ export class Textures {
         E.furball.tiers[tier] = { r, frames };
       });
     }
-    // 危険の縁取り（n: 普通 / e: 大きい悪夢 / f: 被弾の閃き）と敵弾
+    // 危険の縁取り（n: 普通 / e: 大きい悪夢 / f: 被弾の閃き / w: 遠い雑魚の細いワイン色）と敵弾
     this.rims = new Map();
     const rimTypes = [['sheep', ART.DEFS.sheep.r], ['lamb', ART.DEFS.lamb.r], ['eyecloud', ART.DEFS.eyecloud.r], ['crescent', ART.DEFS.crescent.r],
       ['weepstar', ART.DEFS.weepstar.r], ['clock', ART.DEFS.clock.r], ...ART.FUR_TIERS.map((f) => ['furball', f.r])];
     for (const [type, r] of rimTypes) {
       const ext = ART.rimExtent(type, r);
-      for (const kind of ['n', 'e', 'f']) {
+      for (const kind of ['n', 'e', 'f', 'w']) {
         this.rims.set(type + '|' + r + '|' + kind, A.bake(`rim_${type}_${r}_${kind}`, ext * 2, ext * 2, 0.5, 0.5, (g) => ART.paintRim(g, type, r, kind)));
       }
     }

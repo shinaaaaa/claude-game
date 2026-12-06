@@ -276,9 +276,58 @@ export class FX {
     }
   }
 
+  /**
+   * 浮き文字。数字（ダメージ・回復の「+N」）は読みやすさのために：
+   *  - 近く（同じ色・出たばかり）の数字は 1 つにまとめて合計を出す（"123 141 70" の山にしない）
+   *  - 同時に出る数字の数に上限（無双中はさらに少なく）。あふれた分は一番近い数字に足すか捨てる
+   *  - 無双中（コンボ・悪夢が多い）は小さく短く。言葉（size ≥ 18 の大きい文字）はそのまま
+   */
   floatText(x, y, text, color = '#fff', size = 14) {
+    text = String(text);
     const big = size >= 18;
-    this.texts.push({ x: x + (Math.random() - 0.5) * 10, y, text: String(text), color, size, big, vy: big ? -70 : -55, life: big ? 1.1 : 0.8, max: big ? 1.1 : 0.8, age: 0, rot: (Math.random() - 0.5) * 0.15 });
+    // 乱数は以前と同じ順に 2 回だけ引く（tests/balance.mjs の再現性を保つ）
+    const jx = (Math.random() - 0.5) * 10, rot = (Math.random() - 0.5) * 0.15;
+    const m = !big && /^(\+?)(\d+)$/.exec(text);
+    if (m) {
+      const val = +m[2], plus = m[1];
+      const mk = this.musouK();
+      const R = 46 + 50 * mk;            // まとめる距離
+      const X = this.texts;
+      let best = null, bd = 1e18, nNum = 0, near = null, nd = 1e18;
+      for (const s of X) {
+        if (s.num == null) continue;
+        nNum++;
+        if (s.plus !== plus) continue;
+        const d = (s.x - x) * (s.x - x) + (s.y - y) * (s.y - y);
+        if (d < nd) { nd = d; near = s; }
+        if (s.color === color && s.age < 0.32 && d < R * R && d < bd) { bd = d; best = s; }
+      }
+      const cap = Math.round((mk > 0.5 ? 5 : 12) * (0.6 + 0.4 * this.q.spawn));
+      if (!best && nNum >= cap) best = near && nd < 200 * 200 ? near : null;
+      if (best) {
+        best.num += val;
+        best.hits++;
+        best.text = plus + best.num;
+        best.age = Math.min(best.age, 0.05);   // もう一度ぽんと弾む
+        best.life = best.max;
+        best.size = Math.min(best.size0 * 1.55, best.size0 * (1 + 0.12 * Math.log2(best.hits + 1)));
+        return;
+      }
+      if (nNum >= cap) return;
+      const sz = size * (1 - 0.22 * mk);
+      const life = 0.8 - 0.25 * mk;
+      this.texts.push({ x: x + jx, y, text, color, size: sz, size0: sz, big: false, vy: -55, life, max: life, age: 0, rot, num: val, plus, hits: 1 });
+      return;
+    }
+    this.texts.push({ x: x + jx, y, text, color, size, big, vy: big ? -70 : -55, life: big ? 1.1 : 0.8, max: big ? 1.1 : 0.8, age: 0, rot });
+  }
+
+  /** 無双の度合い 0..1（コンボ数と悪夢の数から）。浮き文字と演出の間引きに使う */
+  musouK() {
+    const g = this.game;
+    if (!g) return 0;
+    const c = g.combo?.count || 0, n = g.enemies?.length || 0;
+    return clamp01(Math.max((c - 25) / 75, (n - 50) / 70));
   }
 
   shake(amount = 6) { this.shakeAmt = Math.min(40, Math.max(this.shakeAmt, amount) + amount * 0.25); }

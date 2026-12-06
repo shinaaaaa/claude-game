@@ -86,7 +86,8 @@ await page.evaluate(async ({ quality, ablate }) => {
   const R = g.renderer;
   wrap(R.bg, 'sync', 'bg'); wrap(R.enemies, 'sync', 'enemies'); wrap(R.pickups, 'sync', 'pickups'); wrap(R.fxWorld, 'sync', 'fxWorld');
   wrap(R.light, 'sync', 'light'); wrap(R.threats, 'sync', 'threats'); wrap(R.playerFx, 'sync', 'playerFx'); wrap(R.renderer, 'render', 'glRender');
-  wrap(g.ui, 'drawHUD', 'hud');
+  if (R.hud) wrap(R.hud, 'sync', 'hud'); else wrap(g.ui, 'drawHUD', 'hud');
+  if (g.ui.drawOverlay) wrap(g.ui, 'drawOverlay', 'overlay');
   const fu = g.update.bind(g), fd = g.draw.bind(g);
   g.update = (dt) => { window.__heavy(); const t0 = performance.now(); fu(dt); T.upd.push(performance.now() - t0); };
   g.draw = () => { const d0 = window.__dc; const t0 = performance.now(); fd(); T.drw.push(performance.now() - t0); T.dc.push(window.__dc - d0); };

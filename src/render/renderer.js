@@ -5,13 +5,14 @@
 //   空のグラデ（画面） → [ワールド] 星雲・遠景の星・月 → 夢の地面 → 地面のきらめき → 星のかけら（XP）→ 悪夢（＋ボス）
 //   → 星のかけら弾 → ネムの足元の光・残像・爆発の輪・流れ星 → ネム → モフ → 演出（星の帯・衝撃波・花びら・星屑・浮き文字）
 //   → [画面] 光と闇（暗闇・星明かり・光・闇の中の目） → [ワールド] 危険の層（テレグラフ・縁取り・敵弾）と突進の届く範囲
-//   → [画面] 時間停止の z と光の粒
+//   → [画面] 時間停止の z と光の粒 → HUD（hud.js）
 import * as PIXI from '../../vendor/pixi.min.mjs';
 import { Textures, bakeScale } from './textures.js';
 import { WorldBackground } from './world.js';
 import { EnemyView, PickupView, ShardView, NemuView, PlayerFxView, OrbitalView, vectorNemuSet } from './entities.js';
 import { FxWorldView, LightingView, ScreenFxView } from './fxview.js';
 import { ThreatOverlayView } from './overlay.js';
+import { HudView } from './hud.js';
 
 export const MAX_RESOLUTION = 3;
 
@@ -57,6 +58,7 @@ export class Renderer {
     this.lighting = layer(this.root, 'lighting');              // 画面座標
     this.overWorld = layer(this.root, 'worldOverlays');        // カメラ（暗闇の上）
     this.screen = layer(this.root, 'screenFx');                // 画面座標
+    this.hudLayer = layer(this.root, 'hud');                   // 画面座標：HUD（src/render/hud.js）
 
     const T = this.T, L = this.layers;
     this.bg = new WorldBackground(T, this.sky, L.background);
@@ -67,9 +69,10 @@ export class Renderer {
     this.nemu = new NemuView(T, L.player);
     this.orbitals = new OrbitalView(T, L.player);
     this.fxWorld = new FxWorldView(T, L.fxUnder, this.resolution * viewScale * 1.5);
-    this.light = new LightingView(T, this.renderer, this.lighting);
+    this.light = new LightingView(T, this.renderer, this.lighting, this.world);
     this.threats = new ThreatOverlayView(T, this.overWorld);
     this.screenFx = new ScreenFxView(T, this.screen);
+    this.hud = new HudView(this, this.hudLayer);
 
     await this.loadNemu();
     this.resize(game);
@@ -141,6 +144,7 @@ export class Renderer {
     this.light.sync(game, fx);
     this.threats.sync(game);
     this.screenFx.sync(game, fx);
+    this.hud.sync(game);
     this.renderer.render(this.app.stage);
   }
 }

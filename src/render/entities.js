@@ -180,6 +180,9 @@ export class NemuView {
     this.root = new PIXI.Container({ label: 'nemu' });       // 足元（揺れ・震えを含む）
     this.glow = new PIXI.Sprite(T.awakeGlow);                   // 凛とした瞬間の後光（回転しない）
     this.glow.visible = false;
+    // 読みやすさの後ろ光：暗い影（周りの演出・地面の光から切り離す）＋淡いラベンダーの縁の光（同じ合成で 1 回の描画にまとまる）
+    this.shade = new PIXI.Sprite(T.glow); this.shade.anchor.set(0.5); this.shade.tint = 0x0d0a1e;
+    this.backlight = new PIXI.Sprite(T.glow); this.backlight.anchor.set(0.5); this.backlight.tint = 0xcbb8f0;
     this.body = new PIXI.Container({ label: 'nemuBody' });     // 回転と左右・伸び縮み
     this.sprite = new PIXI.Sprite();
     this.body.addChild(this.sprite);
@@ -189,7 +192,7 @@ export class NemuView {
       this.anchors[k] = a;
       this.body.addChild(a);
     }
-    this.root.addChild(this.glow, this.body);
+    this.root.addChild(this.shade, this.backlight, this.glow, this.body);
     layer.addChild(this.root);
     this.set = null;
     this.H = BASE_H * 1.25;
@@ -257,6 +260,12 @@ export class NemuView {
     this.root.alpha = p.invuln > 0 && !p.dashing ? (Math.floor(t * 18) % 2 ? 0.35 : 0.9) : 1;
     const low = p.light / p.maxLight < 0.3;
     this.sprite.tint = low ? 0xd9d3e2 : 0xffffff;
+    const mk = game.fx?.musouK ? game.fx.musouK() : 0;
+    this.shade.y = this.backlight.y = -H * 0.48;
+    this.shade.scale.set((H * 1.5) / 64, (H * 1.7) / 64);
+    this.shade.alpha = 0.3 + 0.35 * mk;
+    this.backlight.scale.set((H * 0.95) / 64, (H * 1.15) / 64);
+    this.backlight.alpha = (0.2 + 0.12 * mk) * (low ? 0.6 : 1);
     const awake = p.awakeTimer > 0;
     this.glow.visible = awake;
     if (awake) { this.glow.x = 0; this.glow.y = -H * 0.5; this.glow.scale.set((H * 1.4) / 64); }

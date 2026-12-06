@@ -1,4 +1,4 @@
-import { input, attachInput, drawStick } from './input.js';
+import { input, attachInput } from './input.js';
 import { compact, dist2 } from './util.js';
 import { Player } from './player.js';
 import { WaveDirector } from './enemies.js';
@@ -332,26 +332,10 @@ export class Game {
   }
 
   // ---- render -------------------------------------------------------------
-  // ワールドは WebGL（src/render/renderer.js）。HUD・各画面はその上の透明な 2D キャンバス（ui.js）。
+  // ワールドと HUD は WebGL（src/render/renderer.js、HUD は src/render/hud.js）。
+  // メニュー画面はその上の透明な 2D キャンバス（ui.drawOverlay：変化があったときだけ描き直す。プレイ中は空）。
   draw() {
     this.renderer?.render(this);
-    const ctx = this.ctx;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-
-    if (this.state !== 'title' && this.state !== 'gallery') {
-      this.ui.drawHUD(ctx);
-      drawStick(ctx);
-    }
-
-    switch (this.state) {
-      case 'title': this.ui.drawTitle(ctx); break;
-      case 'gallery': this.ui.drawGallery(ctx); break;
-      case 'levelup': this.ui.drawLevelUp(ctx); break;
-      case 'paused': this.ui.drawPause(ctx); break;
-      case 'gameover': this.ui.drawGameOver(ctx); break;
-      case 'victory': this.ui.drawVictory(ctx); break;
-    }
+    this.ui.drawOverlay(this.ctx);
   }
 }

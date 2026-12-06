@@ -1,247 +1,13 @@
-// 進行/UI：HUD・各画面・吹き出し・カットイン（すべて画面座標 / Canvas 2D）
-import { drawNemuPortrait, drawMofu, LINES, portraitArt } from './characters.js';
+// 進行/UI：HUD の状態（吹き出し・カットイン・コンボ等）と各画面（タイトル・おもいで・レベルアップ・ポーズ・結果）。
+// プレイ中の HUD は src/render/hud.js（Pixi）が ui の状態を読んで描く。メニュー画面はここで透明な Canvas 2D（#game）に描き、
+// 変化があったときと間引いた間隔でだけ描き直す（drawOverlay）。プレイ中は 2D キャンバスを一度消したら触らない。
+import { drawNemuPortrait, drawNemuFramed, LINES, portraitArt } from './characters.js';
 import { loadSave, MEMORIES, markSeen, hasUnseen } from './save.js';
 import { RARITY, getUpgrade } from './upgrades.js';
 import { input } from './input.js';
-
-const FONT = "'Hiragino Maru Gothic ProN', 'M PLUS Rounded 1c', 'Kosugi Maru', 'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', sans-serif";
-const font = (size, w = 700) => `${w} ${Math.round(size)}px ${FONT}`;
-const TAU = Math.PI * 2;
-const BOSS_TIME = 300;
-
-// 色（DESIGN.md 準拠：淡い・柔らかい）
-const C = {
-  ink: '#4a3a78', inkSoft: '#7a68aa', lav: '#cbb8f0', white: '#fbf7ff', cheek: '#f5b5c8',
-  star: '#fff6d8', starBlue: '#bfe3ff', gold: '#ffd98a', panel: 'rgba(28,22,64,0.55)', panelLine: 'rgba(214,200,255,0.45)',
-};
-
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const pick = (arr, fb = '') => (arr && arr.length ? arr[Math.floor(Math.random() * arr.length)] : fb);
-const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
-const easeOutBack = (t) => { t = clamp(t, 0, 1); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
-const fmt = (t) => { t = Math.max(0, t); const m = Math.floor(t / 60), s = Math.floor(t % 60); return `${m}:${String(s).padStart(2, '0')}`; };
-
-function rr(ctx, x, y, w, h, r) {
-  r = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-function starPath(ctx, x, y, R, r, n = 5, rot = -Math.PI / 2) {
-  ctx.beginPath();
-  for (let i = 0; i < n * 2; i++) {
-    const rad = i % 2 ? r : R, a = rot + (i * Math.PI) / n;
-    i ? ctx.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad) : ctx.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
-  }
-  ctx.closePath();
-}
-/** 丸みのある星（角を少し丸める） */
-function softStar(ctx, x, y, R, fill, stroke, lw = 2) {
-  ctx.save();
-  ctx.lineJoin = 'round';
-  starPath(ctx, x, y, R, R * 0.5, 5);
-  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
-  ctx.restore();
-}
-function sparkle(ctx, x, y, R, color, a = 1) {
-  ctx.save();
-  ctx.globalAlpha *= a;
-  ctx.fillStyle = color;
-  starPath(ctx, x, y, R, R * 0.22, 4);
-  ctx.fill();
-  ctx.restore();
-}
-function heartPath(ctx, x, y, s) {
-  ctx.beginPath();
-  ctx.moveTo(x, y + s * 0.8);
-  ctx.bezierCurveTo(x - s * 1.3, y - s * 0.1, x - s * 0.6, y - s * 1.1, x, y - s * 0.4);
-  ctx.bezierCurveTo(x + s * 0.6, y - s * 1.1, x + s * 1.3, y - s * 0.1, x, y + s * 0.8);
-  ctx.closePath();
-}
-const KINSOKU = '、。，．・…ー〜）」』】！？!?,.ぁぃぅぇぉっゃゅょ';
-function wrapText(ctx, text, maxW) {
-  const lines = [];
-  for (const para of String(text).split('\n')) {
-    let line = '';
-    for (const ch of para) {
-      if (ctx.measureText(line + ch).width > maxW && line && !KINSOKU.includes(ch)) { lines.push(line); line = ch; }
-      else line += ch;
-    }
-    lines.push(line);
-  }
-  return lines;
-}
-/** ふち取り文字（丸い縁） */
-function outlined(ctx, text, x, y, fill, stroke, lw) {
-  ctx.save();
-  ctx.lineJoin = 'round'; ctx.miterLimit = 2;
-  ctx.strokeStyle = stroke; ctx.lineWidth = lw;
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = fill;
-  ctx.fillText(text, x, y);
-  ctx.restore();
-}
-
-// ---- 強化アイコン -----------------------------------------------------------
-function drawGlyph(ctx, icon, x, y, s, t = 0) {
-  const ink = C.ink;
-  ctx.save();
-  ctx.fillStyle = ink; ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1.5, s * 0.13); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  switch (icon) {
-    case 'star': starPath(ctx, x, y, s * 0.62, s * 0.3); ctx.fill(); break;
-    case 'sparkle': starPath(ctx, x, y, s * 0.7, s * 0.16, 4); ctx.fill(); sparkleDot(ctx, x + s * 0.45, y - s * 0.45, s * 0.18); break;
-    case 'heart': heartPath(ctx, x, y + s * 0.05, s * 0.55); ctx.fill(); break;
-    case 'pillow': case 'pillow2': {
-      const draw = (ox, oy, k) => {
-        ctx.fillStyle = '#fbf7ff'; ctx.strokeStyle = ink;
-        rr(ctx, ox - s * 0.55 * k, oy - s * 0.36 * k, s * 1.1 * k, s * 0.72 * k, s * 0.3 * k); ctx.fill(); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(ox - s * 0.25 * k, oy); ctx.quadraticCurveTo(ox, oy + s * 0.12 * k, ox + s * 0.25 * k, oy); ctx.stroke();
-      };
-      if (icon === 'pillow2') { draw(x + s * 0.08, y + s * 0.24, 0.85); draw(x - s * 0.06, y - s * 0.2, 0.75); } else draw(x, y, 1);
-      break;
-    }
-    case 'feather':
-      ctx.save(); ctx.translate(x, y); ctx.rotate(-0.7);
-      ctx.beginPath(); ctx.ellipse(0, -s * 0.1, s * 0.25, s * 0.55, 0, 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(0, -s * 0.5); ctx.lineTo(0, s * 0.7); ctx.strokeStyle = '#fbf7ff'; ctx.lineWidth = s * 0.07; ctx.stroke();
-      ctx.restore(); break;
-    case 'comet':
-      ctx.beginPath(); ctx.arc(x + s * 0.25, y - s * 0.25, s * 0.25, 0, TAU); ctx.fill();
-      for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(x + s * 0.05 + i * s * 0.12, y - s * 0.05 + i * -s * 0.12 + s * 0.05); ctx.lineTo(x - s * 0.55 + i * s * 0.1, y + s * 0.55 - i * s * 0.1); ctx.stroke(); }
-      break;
-    case 'sheep':
-      ctx.fillStyle = '#fbf7ff';
-      for (let i = 0; i < 6; i++) { const a = (i / 6) * TAU; ctx.beginPath(); ctx.arc(x + Math.cos(a) * s * 0.3, y + Math.sin(a) * s * 0.22, s * 0.25, 0, TAU); ctx.fill(); ctx.stroke(); }
-      ctx.beginPath(); ctx.arc(x, y, s * 0.3, 0, TAU); ctx.fill();
-      ctx.fillStyle = ink; ctx.beginPath(); ctx.ellipse(x + s * 0.45, y - s * 0.05, s * 0.16, s * 0.2, 0, 0, TAU); ctx.fill();
-      break;
-    case 'note':
-      ctx.beginPath(); ctx.ellipse(x - s * 0.2, y + s * 0.35, s * 0.2, s * 0.15, -0.4, 0, TAU); ctx.fill();
-      ctx.beginPath(); ctx.moveTo(x - s * 0.02, y + s * 0.35); ctx.lineTo(x - s * 0.02, y - s * 0.5); ctx.quadraticCurveTo(x + s * 0.4, y - s * 0.4, x + s * 0.35, y - s * 0.05); ctx.stroke();
-      break;
-    case 'net':
-      ctx.beginPath(); ctx.arc(x, y, s * 0.52, 0, TAU); ctx.stroke();
-      for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(x + i * s * 0.25, y - s * 0.45); ctx.lineTo(x + i * s * 0.25, y + s * 0.45); ctx.moveTo(x - s * 0.45, y + i * s * 0.25); ctx.lineTo(x + s * 0.45, y + i * s * 0.25); ctx.stroke(); }
-      break;
-    case 'lantern':
-      ctx.beginPath(); ctx.arc(x, y - s * 0.5, s * 0.15, Math.PI, 0); ctx.stroke();
-      rr(ctx, x - s * 0.32, y - s * 0.38, s * 0.64, s * 0.8, s * 0.2); ctx.fill();
-      ctx.fillStyle = '#fff3c0'; starPath(ctx, x, y + s * 0.02, s * 0.2, s * 0.09); ctx.fill();
-      break;
-    case 'candy': starPath(ctx, x, y, s * 0.55, s * 0.38, 9); ctx.fill(); break;
-    case 'shard':
-      for (const [ox, oy, k] of [[-0.3, 0.2, 0.7], [0.25, -0.25, 1], [0.3, 0.35, 0.55]]) { starPath(ctx, x + ox * s, y + oy * s, s * 0.32 * k, s * 0.08 * k, 4); ctx.fill(); }
-      break;
-    case 'shower':
-      for (const [ox, oy] of [[-0.35, -0.3], [0.1, -0.1], [-0.1, 0.4], [0.4, 0.25]]) {
-        starPath(ctx, x + ox * s, y + oy * s, s * 0.2, s * 0.09); ctx.fill();
-        ctx.beginPath(); ctx.moveTo(x + ox * s - s * 0.12, y + oy * s - s * 0.12); ctx.lineTo(x + ox * s - s * 0.3, y + oy * s - s * 0.3); ctx.lineWidth = s * 0.06; ctx.stroke();
-      }
-      break;
-    case 'pierce':
-      ctx.beginPath(); ctx.moveTo(x - s * 0.6, y + s * 0.3); ctx.lineTo(x + s * 0.5, y - s * 0.25); ctx.stroke();
-      starPath(ctx, x + s * 0.4, y - s * 0.2, s * 0.25, s * 0.1); ctx.fill();
-      ctx.beginPath(); ctx.arc(x - s * 0.1, y + s * 0.05, s * 0.18, 0, TAU); ctx.lineWidth = s * 0.08; ctx.stroke();
-      break;
-    case 'homing':
-      ctx.beginPath(); ctx.arc(x, y + s * 0.1, s * 0.42, Math.PI * 0.9, Math.PI * 2.1); ctx.stroke();
-      starPath(ctx, x + s * 0.42, y + s * 0.15, s * 0.22, s * 0.09); ctx.fill();
-      break;
-    case 'burst':
-      starPath(ctx, x, y, s * 0.6, s * 0.28, 8); ctx.fill();
-      ctx.fillStyle = '#fff6d8'; ctx.beginPath(); ctx.arc(x, y, s * 0.18, 0, TAU); ctx.fill();
-      break;
-    case 'milk':
-      ctx.fillStyle = '#fbf7ff';
-      rr(ctx, x - s * 0.38, y - s * 0.3, s * 0.62, s * 0.7, s * 0.14); ctx.fill(); ctx.stroke();
-      ctx.beginPath(); ctx.arc(x + s * 0.26, y + s * 0.05, s * 0.17, -Math.PI / 2, Math.PI / 2); ctx.stroke();
-      ctx.lineWidth = s * 0.07;
-      ctx.beginPath(); ctx.moveTo(x - s * 0.15, y - s * 0.4); ctx.quadraticCurveTo(x - s * 0.02, y - s * 0.55, x - s * 0.15, y - s * 0.7); ctx.stroke();
-      ctx.fillStyle = '#f5b5c8'; heartPath(ctx, x - s * 0.07, y + s * 0.06, s * 0.14); ctx.fill();
-      break;
-    case 'warm':
-      heartPath(ctx, x - s * 0.08, y + s * 0.08, s * 0.45); ctx.fill();
-      ctx.fillStyle = '#fff6d8'; starPath(ctx, x + s * 0.35, y - s * 0.35, s * 0.22, s * 0.1); ctx.fill();
-      break;
-    case 'mofu':
-      try { drawMofu(ctx, x, y + s * 0.05, s * 1.25, t, { icon: true }); } catch { /* 未実装でも落とさない */ }
-      break;
-    case 'trail':
-      ctx.beginPath(); ctx.moveTo(x - s * 0.6, y + s * 0.3);
-      ctx.bezierCurveTo(x - s * 0.2, y - s * 0.4, x + s * 0.1, y + s * 0.5, x + s * 0.55, y - s * 0.25); ctx.stroke();
-      sparkleDot(ctx, x - s * 0.25, y - s * 0.3, s * 0.18); sparkleDot(ctx, x + s * 0.25, y + s * 0.35, s * 0.14);
-      break;
-    case 'bolt':
-      ctx.beginPath(); ctx.moveTo(x + s * 0.15, y - s * 0.65); ctx.lineTo(x - s * 0.3, y + s * 0.05); ctx.lineTo(x + s * 0.02, y + s * 0.05);
-      ctx.lineTo(x - s * 0.15, y + s * 0.65); ctx.lineTo(x + s * 0.35, y - s * 0.1); ctx.lineTo(x + s * 0.03, y - s * 0.1); ctx.closePath(); ctx.fill();
-      break;
-    case 'combo':
-      ctx.font = font(s * 1.05, 800); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('×', x, y + s * 0.05);
-      break;
-    case 'eye':
-      ctx.beginPath(); ctx.moveTo(x - s * 0.6, y); ctx.quadraticCurveTo(x, y - s * 0.6, x + s * 0.6, y); ctx.quadraticCurveTo(x, y + s * 0.6, x - s * 0.6, y); ctx.stroke();
-      starPath(ctx, x, y, s * 0.25, s * 0.11); ctx.fill();
-      break;
-    case 'moon':
-      ctx.beginPath(); ctx.arc(x, y, s * 0.5, 0, TAU); ctx.fill();
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.beginPath(); ctx.arc(x + s * 0.25, y - s * 0.15, s * 0.42, 0, TAU); ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-      break;
-    default: starPath(ctx, x, y, s * 0.5, s * 0.25); ctx.fill();
-  }
-  ctx.restore();
-}
-function sparkleDot(ctx, x, y, s) { starPath(ctx, x, y, s, s * 0.25, 4); ctx.fill(); }
-
-/** 丸いアイコン（背景円＋グリフ）。'moon' の destination-out が背景を抜かないよう別レイヤ扱いにする */
-function drawUpgradeIcon(ctx, u, x, y, R, t = 0, opts = {}) {
-  ctx.save();
-  const evo = u.rarity === 'evolution';
-  if (evo || opts.glow) { ctx.shadowColor = evo ? C.gold : u.color; ctx.shadowBlur = R * 0.8; }
-  const g = ctx.createRadialGradient(x - R * 0.3, y - R * 0.4, R * 0.1, x, y, R);
-  g.addColorStop(0, '#ffffff');
-  g.addColorStop(1, u.color || C.lav);
-  ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.lineWidth = Math.max(1.5, R * 0.1);
-  ctx.strokeStyle = evo ? C.gold : 'rgba(255,255,255,0.85)';
-  ctx.stroke();
-  if (u.icon === 'moon') {
-    // 三日月は背景を抜かずに描く
-    ctx.fillStyle = C.ink;
-    ctx.beginPath(); ctx.arc(x, y, R * 0.5, -Math.PI * 0.62, Math.PI * 0.62, true);
-    ctx.arc(x + R * 0.22, y - R * 0.05, R * 0.4, Math.PI * 0.55, -Math.PI * 0.55, false); ctx.fill();
-  } else drawGlyph(ctx, u.icon, x, y, R * 0.95, t);
-  if (evo) { ctx.globalAlpha = 0.6 + 0.4 * Math.sin(t * 4); sparkle(ctx, x + R * 0.75, y - R * 0.75, R * 0.4, '#fff8e0'); }
-  ctx.restore();
-}
-
-function hit(r, x, y, pad = 0) {
-  return !!r && x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad;
-}
-function drawSpeaker(ctx, x, y, s, muted) {
-  ctx.save();
-  ctx.fillStyle = muted ? '#a99cc8' : '#f4eeff'; ctx.strokeStyle = ctx.fillStyle;
-  ctx.beginPath();
-  ctx.moveTo(x - s, y - s * 0.38); ctx.lineTo(x - s * 0.45, y - s * 0.38); ctx.lineTo(x + s * 0.15, y - s * 0.9);
-  ctx.lineTo(x + s * 0.15, y + s * 0.9); ctx.lineTo(x - s * 0.45, y + s * 0.38); ctx.lineTo(x - s, y + s * 0.38); ctx.closePath(); ctx.fill();
-  ctx.lineWidth = 1.8; ctx.lineCap = 'round';
-  if (muted) {
-    ctx.beginPath(); ctx.moveTo(x + s * 0.45, y - s * 0.4); ctx.lineTo(x + s * 1.1, y + s * 0.4);
-    ctx.moveTo(x + s * 1.1, y - s * 0.4); ctx.lineTo(x + s * 0.45, y + s * 0.4); ctx.stroke();
-  } else {
-    ctx.beginPath(); ctx.arc(x + s * 0.2, y, s * 0.55, -0.9, 0.9); ctx.stroke();
-    ctx.beginPath(); ctx.arc(x + s * 0.2, y, s * 0.95, -0.9, 0.9); ctx.stroke();
-  }
-  ctx.restore();
-}
+import { C, TAU, font, clamp, pick, easeOutCubic, easeOutBack, fmt, rr, starPath, softStar, sparkle, heartPath, wrapText, outlined,
+  drawUpgradeIcon, hit, drawSpeaker } from './render/uiart.js';
+export { drawUpgradeIcon };
 
 // ---- UI ---------------------------------------------------------------------
 export class UI {
@@ -261,6 +27,9 @@ export class UI {
     this.bossBanner = 0;
     this.hadBoss = false;
     this.newUp = null;
+    this.buildVersion = 0;   // 強化を取るたびに増える（HUD のアイコン列の作り直し用）
+    // 2D オーバーレイ（メニュー）の描き直し管理
+    this._ov = { drawn: false, state: null, stateAt: 0, last: -1, size: '', mx: NaN, my: NaN, kb: false };
     // タイトル／おもいで／結果画面のボタン
     this.titleBtns = {};
     this.titleFocus = 0;
@@ -298,19 +67,6 @@ export class UI {
     const pad = 6;
     return sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad;
   }
-  drawPauseButton(ctx) {
-    const r = this.pauseButtonRect();
-    if (!r) return;
-    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    ctx.save();
-    ctx.fillStyle = C.panel; ctx.beginPath(); ctx.arc(cx, cy, r.w / 2, 0, TAU); ctx.fill();
-    ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.fillStyle = '#efe6ff';
-    rr(ctx, cx - 7, cy - 8, 5, 16, 2.5); ctx.fill();
-    rr(ctx, cx + 2, cy - 8, 5, 16, 2.5); ctx.fill();
-    ctx.restore();
-  }
-
   // ---- 状態 ----------------------------------------------------------------
   update(dt) {
     const g = this.game;
@@ -372,7 +128,55 @@ export class UI {
     return null;
   }
 
-  onUpgradeApplied(u, lv) { this.newUp = { id: u.id, t: 0, lv }; }
+  onUpgradeApplied(u, lv) { this.newUp = { id: u.id, t: 0, lv }; this.buildVersion++; }
+
+  buildList() {
+    const levels = this.game.upgradeLevels || {};
+    const out = [];
+    for (const [id, lv] of Object.entries(levels)) {
+      const u = getUpgrade(id);
+      if (!u || u.rarity === 'fallback' || !lv) continue;
+      out.push({ u, lv });
+    }
+    out.sort((a, b) => (b.u.rarity === 'evolution') - (a.u.rarity === 'evolution'));
+    return out;
+  }
+
+  // ---- 2D オーバーレイ（メニュー） --------------------------------------------
+  /**
+   * game.draw から毎フレーム呼ぶ。プレイ中は何も描かない（HUD は Pixi）。前に描いていれば一度だけ消す。
+   * メニュー画面は、状態が変わった直後・入りのアニメーション中・入力（マウス移動・タップ・キー）があったときは毎フレーム、
+   * それ以外は間引いた間隔（30fps、ポーズは 15fps）でだけ描き直す。
+   */
+  drawOverlay(ctx) {
+    const g = this.game, s = g.state, cv = g.canvas, O = this._ov, now = g.realTime ?? this.t;
+    if (s === 'playing') {
+      if (O.drawn) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); O.drawn = false; }
+      O.state = s;
+      return;
+    }
+    const m = input.mouse, size = `${cv.width}x${cv.height}`;
+    if (s !== O.state) { O.state = s; O.stateAt = now; O.last = -1; }
+    const since = now - O.stateAt;
+    const intro = s === 'levelup' ? (this.lvl.t < 1.0) : s === 'gameover' || s === 'victory' ? (this.end.t < 2.4 || (g.endTimer ?? 0) < 1.4)
+      : s === 'gallery' ? (this.gal.selT < 0.45 || since < 0.3) : since < 0.3;
+    const interval = s === 'paused' ? 1 / 15 : 1 / 30;
+    const need = O.last < 0 || intro || size !== O.size || m.x !== O.mx || m.y !== O.my || m.clicked || input.pressed.size > 0
+      || this.kbNav !== O.kb || now - O.last >= interval - 1e-4;
+    if (!need) return;
+    O.last = now; O.size = size; O.mx = m.x; O.my = m.y; O.kb = this.kbNav; O.drawn = true;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(g.dpr, 0, 0, g.dpr, 0, 0);
+    switch (s) {
+      case 'title': this.drawTitle(ctx); break;
+      case 'gallery': this.drawGallery(ctx); break;
+      case 'levelup': this.drawLevelUp(ctx); break;
+      case 'paused': this.drawPause(ctx); break;
+      case 'gameover': this.drawGameOver(ctx); break;
+      case 'victory': this.drawVictory(ctx); break;
+    }
+  }
 
   say(who, text, expression = 'smile', duration = 2.5) {
     if (!text) return;
@@ -392,433 +196,6 @@ export class UI {
     this.cards.forEach((c, i) => {
       if (sx >= c.x && sx <= c.x + c.w && sy >= c.y && sy <= c.y + c.h) g.chooseUpgrade(i);
     });
-  }
-
-  // ---- ネムの顔アイコン ----------------------------------------------------
-  drawFace(ctx, cx, cy, R, expr) {
-    ctx.save();
-    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU);
-    const bg = ctx.createRadialGradient(cx, cy - R * 0.3, R * 0.1, cx, cy, R);
-    bg.addColorStop(0, '#fbf3ff'); bg.addColorStop(1, '#d6c6f5');
-    ctx.fillStyle = bg; ctx.fill();
-    ctx.clip();
-    const h = R * 11;
-    try { drawNemuPortrait(ctx, cx, cy + h * 0.90, h, expr, this.t); } catch { /* 立ち絵が未実装でも落とさない */ }
-    ctx.restore();
-    ctx.save();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.stroke();
-    ctx.lineWidth = 1.5; ctx.strokeStyle = C.lav;
-    ctx.beginPath(); ctx.arc(cx, cy, R + 3, 0, TAU); ctx.stroke();
-    softStar(ctx, cx + R * 0.78, cy - R * 0.72, R * 0.22, C.star, '#ffffff', 1.5);
-    ctx.restore();
-  }
-
-  drawBubble(ctx) {
-    const b = this.bubble;
-    if (!b) return;
-    const H = this.H;
-    const tin = easeOutBack(b.t / 0.32);
-    const fade = clamp((b.dur - b.t) / 0.35, 0, 1);
-    const a = clamp(b.t / 0.2, 0, 1) * fade;
-    if (a <= 0) return;
-    const R = 34, fx = 20 + R + 4, fy = (this.portrait ? 216 : H - 26 - R) + (1 - tin) * 16 - (1 - fade) * 8;
-    ctx.save();
-    ctx.globalAlpha = a;
-    this.drawFace(ctx, fx, fy, R * (0.85 + 0.15 * tin), b.expr);
-    // 吹き出し
-    ctx.font = font(17, 700);
-    const chars = [...b.text];
-    const shown = chars.slice(0, Math.floor(Math.max(0, b.t - 0.12) * 26)).join('');
-    const maxW = Math.min(440, this.W - 160);
-    const lines = wrapText(ctx, b.text, maxW);
-    const tw = Math.max(...lines.map((l) => ctx.measureText(l).width));
-    const bw = tw + 36, bh = lines.length * 24 + 24;
-    const bx = fx + R + 18, by = fy - bh / 2 + 6;
-    ctx.save();
-    ctx.translate(bx, by + bh / 2); ctx.scale(0.9 + 0.1 * tin, 0.9 + 0.1 * tin); ctx.translate(-bx, -(by + bh / 2));
-    ctx.shadowColor = 'rgba(180,160,255,0.55)'; ctx.shadowBlur = 16;
-    ctx.fillStyle = 'rgba(252,249,255,0.95)';
-    rr(ctx, bx, by, bw, bh, 20); ctx.fill();
-    ctx.shadowBlur = 0;
-    // しっぽ
-    ctx.beginPath(); ctx.moveTo(bx + 4, by + bh * 0.45); ctx.quadraticCurveTo(bx - 10, by + bh * 0.62, bx - 14, by + bh * 0.72); ctx.quadraticCurveTo(bx + 2, by + bh * 0.7, bx + 12, by + bh * 0.62); ctx.fill();
-    ctx.strokeStyle = C.lav; ctx.lineWidth = 2; rr(ctx, bx, by, bw, bh, 20); ctx.stroke();
-    // 名前タグ
-    const name = b.who === 'nemu' ? 'ネム' : b.who === 'mofu' ? 'モフ' : String(b.who);
-    ctx.font = font(13, 800);
-    const nw = ctx.measureText(name).width + 22;
-    ctx.fillStyle = '#b9a2ee';
-    rr(ctx, bx + 14, by - 12, nw, 22, 11); ctx.fill();
-    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.fillText(name, bx + 25, by - 1);
-    // 本文（文字送り）
-    ctx.font = font(17, 700); ctx.fillStyle = C.ink; ctx.textBaseline = 'top';
-    let left = shown.length;
-    lines.forEach((ln, i) => {
-      const part = [...ln].slice(0, Math.max(0, left)).join('');
-      left -= [...ln].length;
-      ctx.fillText(part, bx + 18, by + 14 + i * 24);
-    });
-    if (shown.length >= chars.length) sparkle(ctx, bx + bw - 14, by + bh - 12, 5 + Math.sin(this.t * 6) * 1.5, '#d8c4ff');
-    ctx.restore();
-    ctx.restore();
-  }
-
-  // ---- カットイン ------------------------------------------------------------
-  drawCutIn(ctx) {
-    const c = this.cut;
-    if (!c) return;
-    const W = this.W, H = this.H, t = c.t;
-    const kin = easeOutCubic(t / 0.2);
-    const kout = clamp((t - 0.95) / 0.25, 0, 1);
-    const a = (1 - kout) * clamp(t / 0.08, 0, 1);
-    const slide = (1 - kin) * W * 0.6 - easeOutCubic(kout) * W * 0.25;
-    const port = this.portrait;
-    const bh0 = port ? H * 0.24 : H * 0.34;
-    const cy = H * (port ? 0.4 : 0.42), bh = bh0 * (1 - kout * 0.6), skew = Math.min(W, H) * 0.12;
-    ctx.save();
-    ctx.globalAlpha = a;
-    // 帯
-    const band = () => { ctx.beginPath(); ctx.moveTo(0, cy - bh / 2 + skew); ctx.lineTo(W, cy - bh / 2 - skew); ctx.lineTo(W, cy + bh / 2 - skew); ctx.lineTo(0, cy + bh / 2 + skew); ctx.closePath(); };
-    band();
-    const bg = ctx.createLinearGradient(0, 0, W, 0);
-    bg.addColorStop(0, 'rgba(203,184,240,0.0)'); bg.addColorStop(0.35, 'rgba(203,184,240,0.72)'); bg.addColorStop(1, 'rgba(245,190,220,0.85)');
-    ctx.fillStyle = bg; ctx.fill();
-    ctx.save();
-    band(); ctx.clip();
-    // 流れる星の線
-    ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineCap = 'round';
-    for (let i = 0; i < 18; i++) {
-      const yy = cy - bh / 2 + ((i * 53) % bh) - skew * ((i * 37) % 100) / 100 + skew * 0.5;
-      const xx = W - ((t * 2600 + i * 211) % (W + 400));
-      ctx.lineWidth = 1 + (i % 3);
-      ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + 80 + (i % 4) * 30, yy - 10); ctx.stroke();
-    }
-    // ネム立ち絵（'awake'）
-    const ph = bh0 * 4.26;
-    try { drawNemuPortrait(ctx, W * (port ? 0.7 : 0.74) + slide, cy + ph * 0.87, ph, c.expr, this.t); } catch { /* noop */ }
-    ctx.restore();
-    // 帯のふち
-    ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(0, cy - bh / 2 + skew); ctx.lineTo(W, cy - bh / 2 - skew); ctx.moveTo(0, cy + bh / 2 + skew); ctx.lineTo(W, cy + bh / 2 - skew); ctx.stroke();
-    // 文字
-    const tx = W * (port ? 0.36 : 0.34) - slide * 0.5;
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = font(Math.min(68, W * (port ? 0.095 : 0.06)), 900);
-    outlined(ctx, c.text, tx, cy - 8, '#fffaf0', '#9b7fe0', 10);
-    if (c.sub) { ctx.font = font(Math.min(22, W * (port ? 0.04 : 0.022)), 800); outlined(ctx, c.sub, tx, cy + 44, '#ffffff', 'rgba(120,90,200,0.9)', 6); }
-    for (let i = 0; i < 6; i++) sparkle(ctx, tx - 220 + i * 90 + Math.sin(this.t * 3 + i) * 10, cy - 60 + (i % 2) * 120, 6 + (i % 3) * 3, '#fff6d8', 0.5 + 0.5 * Math.sin(this.t * 8 + i));
-    ctx.restore();
-    // 入りの瞬間の白いきらめき
-    if (t < 0.12) { ctx.save(); ctx.fillStyle = `rgba(255,255,255,${0.35 * (1 - t / 0.12)})`; ctx.fillRect(0, 0, W, H); ctx.restore(); }
-  }
-
-  // ---- HUD ---------------------------------------------------------------------
-  drawHUD(ctx) {
-    const g = this.game, W = this.W, H = this.H, p = g.player;
-    if (!p) return;
-    ctx.save();
-    ctx.textBaseline = 'alphabetic';
-
-    // XP バー（画面上端）
-    const xpR = clamp((g.stats.xp ?? 0) / (g.stats.xpNext || 1), 0, 1);
-    const xx = 14, xy = 8, xw = W - 28, xh = 9;
-    ctx.fillStyle = 'rgba(30,24,64,0.55)'; rr(ctx, xx, xy, xw, xh, xh / 2); ctx.fill();
-    if (xpR > 0) {
-      const gr = ctx.createLinearGradient(xx, 0, xx + xw, 0);
-      gr.addColorStop(0, '#bfe3ff'); gr.addColorStop(0.5, '#cbb8f0'); gr.addColorStop(1, '#ffe9a8');
-      ctx.fillStyle = gr; rr(ctx, xx, xy, Math.max(xh, xw * xpR), xh, xh / 2); ctx.fill();
-      sparkle(ctx, xx + xw * xpR, xy + xh / 2, 7 + Math.sin(this.t * 5) * 1.5, '#fffaf0');
-    }
-    ctx.strokeStyle = 'rgba(220,210,255,0.4)'; ctx.lineWidth = 1; rr(ctx, xx, xy, xw, xh, xh / 2); ctx.stroke();
-
-    this.drawLightPanel(ctx, p);
-    this.drawTopRight(ctx);
-    this.drawClockOrBoss(ctx);
-    this.drawCombo(ctx);
-    this.drawBuildIcons(ctx);
-    this.drawTimeStop(ctx);
-    this.drawBossBanner(ctx);
-    if (g.state === 'playing') this.drawPauseButton(ctx);
-    ctx.restore();
-
-    if (g.state === 'playing' || g.state === 'paused') this.drawBubble(ctx);
-    if (g.state === 'playing') this.drawCutIn(ctx);
-  }
-
-  drawLightPanel(ctx, p) {
-    const x = this.portrait ? 10 : 14, y = this.portrait ? 22 : 24, w = this.portrait ? Math.min(250, this.W * 0.47) : 268, h = 76;
-    const max = p.maxLight || 100;
-    const ratio = clamp((this.lightShown ?? p.light ?? 0) / max, 0, 1);
-    const low = ratio < 0.3;
-    ctx.save();
-    ctx.fillStyle = C.panel; rr(ctx, x, y, w, h, 22); ctx.fill();
-    ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
-    // 星アイコン（満ち具合）
-    const sx = x + 38, sy = y + 38, R = 25;
-    const pulse = low ? 0.5 + 0.5 * Math.sin(this.t * 7) : 0;
-    ctx.save();
-    ctx.shadowColor = low ? '#ff9cbc' : '#fff1b8'; ctx.shadowBlur = 10 + ratio * 14 + pulse * 10;
-    softStar(ctx, sx, sy, R, 'rgba(60,50,110,0.9)');
-    ctx.restore();
-    ctx.save();
-    ctx.lineJoin = 'round';
-    starPath(ctx, sx, sy, R, R * 0.5); ctx.clip();
-    const fy = sy + R * 0.81 - ratio * R * 1.81;
-    const fg = ctx.createLinearGradient(0, sy - R, 0, sy + R);
-    fg.addColorStop(0, '#fffaf0'); fg.addColorStop(1, low ? '#ffb3c8' : '#ffe39a');
-    ctx.fillStyle = fg;
-    ctx.beginPath(); ctx.moveTo(sx - R, fy);
-    for (let i = 0; i <= 10; i++) ctx.lineTo(sx - R + (i / 10) * R * 2, fy + Math.sin(this.t * 3 + i * 0.9) * 1.6);
-    ctx.lineTo(sx + R, sy + R); ctx.lineTo(sx - R, sy + R); ctx.closePath(); ctx.fill();
-    ctx.restore();
-    softStar(ctx, sx, sy, R, null, '#fffaf0', 2);
-    // ラベルとゲージ
-    const bx = x + 76, bw = w - 92;
-    ctx.font = font(12.5, 800); ctx.fillStyle = '#efe6ff'; ctx.textAlign = 'left';
-    ctx.fillText('星明かり', bx, y + 22);
-    ctx.textAlign = 'right'; ctx.font = font(12.5, 700); ctx.fillStyle = low ? '#ffc4d6' : '#fff6d8';
-    ctx.fillText(`${Math.ceil(p.light ?? 0)} / ${Math.round(max)}`, bx + bw, y + 22);
-    const gy = y + 29, gh = 11;
-    ctx.fillStyle = 'rgba(20,16,48,0.7)'; rr(ctx, bx, gy, bw, gh, gh / 2); ctx.fill();
-    if (ratio > 0) {
-      const gg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-      gg.addColorStop(0, low ? '#ff9cbc' : '#cbb8f0'); gg.addColorStop(1, low ? '#ffd0dc' : '#fff1b8');
-      ctx.fillStyle = gg; rr(ctx, bx, gy, Math.max(gh, bw * ratio), gh, gh / 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.35)'; rr(ctx, bx + 3, gy + 2, Math.max(0, bw * ratio - 6), 3, 1.5); ctx.fill();
-    }
-    // 突進チャージ（まくら）
-    const maxC = Math.max(1, Math.round(p.maxDashCharges ?? p.stats?.maxDashCharges ?? 3));
-    const cur = clamp(p.dashCharges ?? maxC, 0, maxC);
-    const py = y + 58;
-    // チャージ切れで突進しようとした直後：空のまくらが赤く震える（足元の星と同じ合図）
-    const fail = (p.dashFail ?? 0) > 0 ? clamp(p.dashFail / 0.45, 0, 1) : 0;
-    const shx = fail ? Math.sin(this.t * 70) * 2.5 * fail : 0;
-    for (let i = 0; i < maxC; i++) {
-      const cx = bx + 13 + i * 30;
-      const fill = i < Math.floor(cur) ? 1 : i === Math.floor(cur) ? clamp((cur % 1) || (p.chargeProgress ?? 0), 0, 0.999) : 0;
-      this.drawPillow(ctx, cx + shx, py, 12, fill);
-      if (fail && fill < 1) {
-        ctx.strokeStyle = `rgba(255,143,174,${0.5 + 0.5 * fail})`; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(cx + shx, py, 15, 10.5, 0, 0, TAU); ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
-
-  drawPillow(ctx, x, y, s, fill) {
-    ctx.save();
-    const w = s * 2.1, h = s * 1.35;
-    const path = () => {
-      ctx.beginPath();
-      ctx.moveTo(x - w / 2 + 3, y - h / 2);
-      ctx.quadraticCurveTo(x, y - h / 2 + 3, x + w / 2 - 3, y - h / 2);
-      ctx.quadraticCurveTo(x + w / 2 - 2, y, x + w / 2 - 3, y + h / 2);
-      ctx.quadraticCurveTo(x, y + h / 2 - 3, x - w / 2 + 3, y + h / 2);
-      ctx.quadraticCurveTo(x - w / 2 + 2, y, x - w / 2 + 3, y - h / 2);
-      ctx.closePath();
-    };
-    path(); ctx.fillStyle = 'rgba(80,66,140,0.55)'; ctx.fill();
-    if (fill > 0) {
-      ctx.save(); path(); ctx.clip();
-      ctx.fillStyle = fill >= 1 ? '#fbf7ff' : 'rgba(225,212,255,0.8)';
-      ctx.fillRect(x - w / 2, y + h / 2 - h * fill, w, h * fill);
-      if (fill >= 1) { ctx.fillStyle = '#f5d3e2'; ctx.beginPath(); ctx.arc(x, y + 1, 2.2, 0, TAU); ctx.fill(); }
-      ctx.restore();
-    }
-    path(); ctx.strokeStyle = fill >= 1 ? '#ffffff' : 'rgba(210,198,255,0.6)'; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.restore();
-  }
-
-  drawTopRight(ctx) {
-    const g = this.game, W = this.W;
-    const pb = this.pauseButtonRect();
-    const w = this.portrait ? 150 : 168, h = 62, x = (pb ? pb.x - 8 : W - 14) - w, y = this.portrait ? 22 : 24;
-    ctx.save();
-    ctx.fillStyle = C.panel; rr(ctx, x, y, w, h, 22); ctx.fill();
-    ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
-    // Lv バッジ
-    const cx = x + 32, cy = y + h / 2;
-    const fresh = this.newUp ? 1 - this.newUp.t / 2 : 0;
-    ctx.save();
-    ctx.shadowColor = '#fff1b8'; ctx.shadowBlur = 8 + fresh * 18;
-    softStar(ctx, cx, cy, 24 + fresh * 4, '#e8dcff', '#ffffff', 2);
-    ctx.restore();
-    ctx.fillStyle = C.ink; ctx.textAlign = 'center';
-    ctx.font = font(9, 800); ctx.fillText('Lv', cx, cy - 3);
-    ctx.font = font(14, 900); ctx.fillText(String(g.stats.level), cx, cy + 12);
-    // 撃破数
-    ctx.textAlign = 'left';
-    ctx.font = font(11.5, 700); ctx.fillStyle = '#d9ccff';
-    ctx.fillText('はらった悪夢', x + 64, y + 24);
-    ctx.font = font(22, 800); ctx.fillStyle = '#fbf7ff';
-    ctx.fillText(String(g.stats.kills), x + 64, y + 49);
-    ctx.restore();
-  }
-
-  drawClockOrBoss(ctx) {
-    const g = this.game, W = this.W;
-    const boss = this.findBoss();
-    ctx.save();
-    ctx.textAlign = 'center';
-    if (boss) {
-      const bw = this.portrait ? W * 0.72 : Math.min(560, W * 0.46), bx = W / 2 - bw / 2 + (this.portrait ? 12 : 0), by = this.portrait ? 128 : 46, bh = 16;
-      const r = clamp(boss.hp / (boss.maxHp || 1), 0, 1);
-      ctx.font = font(15, 800);
-      outlined(ctx, '夜喰い月', W / 2, by - 8, '#ffe0ea', 'rgba(40,20,60,0.9)', 5);
-      ctx.fillStyle = 'rgba(30,18,50,0.8)'; rr(ctx, bx - 3, by - 3, bw + 6, bh + 6, (bh + 6) / 2); ctx.fill();
-      const gr = ctx.createLinearGradient(bx, 0, bx + bw, 0);
-      gr.addColorStop(0, '#6b4a9c'); gr.addColorStop(1, '#ff8fb0');
-      ctx.fillStyle = gr; if (r > 0) { rr(ctx, bx, by, Math.max(bh, bw * r), bh, bh / 2); ctx.fill(); }
-      ctx.strokeStyle = 'rgba(255,200,220,0.6)'; ctx.lineWidth = 1.5; rr(ctx, bx - 3, by - 3, bw + 6, bh + 6, (bh + 6) / 2); ctx.stroke();
-      // 泣き顔の月アイコン
-      const mx = bx - 22, my = by + bh / 2;
-      ctx.fillStyle = '#2a1f3d'; ctx.beginPath(); ctx.arc(mx, my, 14, 0, TAU); ctx.fill();
-      ctx.strokeStyle = '#ff6b8a'; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.fillStyle = '#ff6b8a'; ctx.beginPath(); ctx.arc(mx - 5, my - 2, 2, 0, TAU); ctx.arc(mx + 5, my - 2, 2, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#9fd4ff'; ctx.beginPath(); ctx.ellipse(mx - 5, my + 5, 1.4, 3, 0, 0, TAU); ctx.fill();
-      ctx.font = font(12, 700); ctx.fillStyle = '#ffe9f0';
-      ctx.fillText('夜明けはもうすぐ…', W / 2, by + bh + 22);
-    } else {
-      const remain = BOSS_TIME - (g.time ?? 0);
-      const w = 200, x = W / 2 - w / 2, y = this.portrait ? 106 : 22, h = 50;
-      ctx.fillStyle = C.panel; rr(ctx, x, y, w, h, 22); ctx.fill();
-      ctx.strokeStyle = C.panelLine; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.font = font(11, 700); ctx.fillStyle = '#d9ccff';
-      ctx.fillText('夜明けまで', W / 2, y + 17);
-      ctx.font = font(20, 800); ctx.fillStyle = '#fbf7ff';
-      ctx.fillText(remain > 0 ? `${fmt(remain)}` : 'もうすぐ…', W / 2, y + 39);
-      // 月→太陽の道のり
-      const pr = clamp((g.time ?? 0) / BOSS_TIME, 0, 1);
-      const tx0 = x + 22, tx1 = x + w - 22, ty = y + h + 7;
-      ctx.strokeStyle = 'rgba(214,200,255,0.35)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(tx0, ty); ctx.lineTo(tx1, ty); ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,233,168,0.8)';
-      ctx.beginPath(); ctx.moveTo(tx0, ty); ctx.lineTo(tx0 + (tx1 - tx0) * pr, ty); ctx.stroke();
-      const mx = tx0 + (tx1 - tx0) * pr;
-      ctx.fillStyle = '#fff3c8'; ctx.beginPath(); ctx.arc(mx, ty, 5, 0, TAU); ctx.fill();
-      ctx.fillStyle = 'rgba(40,32,80,1)'; ctx.beginPath(); ctx.arc(mx + 2.5, ty - 1.5, 4.2, 0, TAU); ctx.fill();
-      ctx.fillStyle = '#ffd9a0'; ctx.beginPath(); ctx.arc(tx1 + 9, ty, 3.5, 0, TAU); ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  drawCombo(ctx) {
-    const g = this.game, c = g.combo;
-    if (!c || c.count < 2) return;
-    const W = this.W, H = this.H;
-    const a = clamp(c.timer / 0.6, 0.25, 1);
-    const x = W - (this.portrait ? 22 : 34), y = H * (this.portrait ? 0.3 : 0.34);
-    const pop = (this.portrait ? 0.85 : 1) * (1 + this.comboPop * 0.3);
-    const heat = clamp(c.count / 100, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = a;
-    ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
-    ctx.save();
-    ctx.translate(x, y); ctx.scale(pop, pop);
-    ctx.font = font(52, 900);
-    const fill = heat > 0.5 ? '#ffe9a8' : heat > 0.2 ? '#ffe0f0' : '#fbf7ff';
-    ctx.shadowColor = heat > 0.5 ? '#ffd98a' : '#cbb8f0'; ctx.shadowBlur = 16;
-    outlined(ctx, String(c.count), 0, 0, fill, 'rgba(110,84,190,0.85)', 8);
-    ctx.restore();
-    ctx.font = font(15, 800);
-    outlined(ctx, 'COMBO', x, y + 22, '#e8dcff', 'rgba(60,40,120,0.8)', 4);
-    if ((c.mult ?? 1) > 1) {
-      ctx.font = font(18, 900);
-      outlined(ctx, `×${(c.mult).toFixed(1)}`, x, y + 46, '#fff1b8', 'rgba(110,84,190,0.85)', 5);
-    }
-    // 残り時間
-    const tw = 90, tr = clamp(c.timer / 2, 0, 1);
-    ctx.fillStyle = 'rgba(30,24,64,0.6)'; rr(ctx, x - tw, y + 56, tw, 5, 2.5); ctx.fill();
-    ctx.fillStyle = '#cbb8f0'; rr(ctx, x - tw * tr, y + 56, tw * tr, 5, 2.5); ctx.fill();
-    ctx.restore();
-  }
-
-  drawBuildIcons(ctx) {
-    const list = this.buildList();
-    if (!list.length) return;
-    const W = this.W, H = this.H;
-    const port = this.portrait;
-    const R = port ? 10 : 13, gap = 6, perRow = Math.max(4, Math.floor((W * 0.36) / (R * 2 + gap)));
-    // 縦長：右端の縦一列（コンボの下〜画面 62% まで）。下部の親指エリアは空ける
-    const colTop = H * 0.3 + 92, step = R * 2 + 14, perCol = Math.max(3, Math.floor((H * 0.62 - colTop) / step));
-    ctx.save();
-    list.forEach(({ u, lv }, i) => {
-      let x, y;
-      if (port) {
-        const col = Math.floor(i / perCol), row = i % perCol;
-        x = W - 14 - R - col * (R * 2 + 8); y = colTop + row * step;
-      } else {
-        const row = Math.floor(i / perRow), col = i % perRow;
-        x = W - 20 - R - col * (R * 2 + gap); y = H - 20 - R - row * (R * 2 + gap + 6);
-      }
-      const fresh = this.newUp && this.newUp.id === u.id ? 1 - this.newUp.t / 2 : 0;
-      drawUpgradeIcon(ctx, u, x, y, R * (1 + fresh * 0.35), this.t, { glow: fresh > 0 });
-      if (u.rarity !== 'evolution' && u.maxLevel > 1) {
-        ctx.font = font(9.5, 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        const lvTxt = lv >= u.maxLevel ? 'MAX' : String(lv);
-        ctx.fillStyle = lv >= u.maxLevel ? '#ffe9a8' : '#fbf7ff';
-        rr(ctx, x - 11, y + R - 3, 22, 11, 5.5); ctx.fillStyle = lv >= u.maxLevel ? 'rgba(150,110,40,0.9)' : 'rgba(70,56,130,0.9)'; ctx.fill();
-        ctx.fillStyle = lv >= u.maxLevel ? '#ffe9a8' : '#fbf7ff';
-        ctx.fillText(lvTxt, x, y + R + 2.5);
-      }
-    });
-    ctx.restore();
-  }
-
-  buildList() {
-    const levels = this.game.upgradeLevels || {};
-    const out = [];
-    for (const [id, lv] of Object.entries(levels)) {
-      const u = getUpgrade(id);
-      if (!u || u.rarity === 'fallback' || !lv) continue;
-      out.push({ u, lv });
-    }
-    out.sort((a, b) => (b.u.rarity === 'evolution') - (a.u.rarity === 'evolution'));
-    return out;
-  }
-
-  drawTimeStop(ctx) {
-    if (this.stopA < 0.02) return;
-    const W = this.W, H = this.H, a = this.stopA;
-    const text = '時間がとまってる';
-    ctx.save();
-    ctx.globalAlpha = a * 0.9;
-    ctx.font = font(15, 700);
-    const tw = ctx.measureText(text).width + 70;
-    const x = W / 2, y = this.portrait ? H * 0.62 : H - 40;
-    ctx.fillStyle = 'rgba(28,22,64,0.5)'; rr(ctx, x - tw / 2, y - 16, tw, 32, 16); ctx.fill();
-    ctx.strokeStyle = 'rgba(214,200,255,0.35)'; ctx.lineWidth = 1; ctx.stroke();
-    ctx.fillStyle = '#e8dcff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, x + 14, y + 1);
-    // ふわふわのぼる zzz
-    for (let i = 0; i < 3; i++) {
-      const k = (this.t * 0.6 + i / 3) % 1;
-      ctx.globalAlpha = a * Math.sin(k * Math.PI) * 0.9;
-      ctx.font = font(10 + i * 3 + k * 4, 800);
-      ctx.fillStyle = '#cbb8f0';
-      ctx.fillText('z', x - tw / 2 + 20 + i * 7 + Math.sin(k * 6) * 2, y + 6 - k * 22 - i * 3);
-    }
-    ctx.restore();
-  }
-
-  drawBossBanner(ctx) {
-    if (this.bossBanner <= 0) return;
-    const W = this.W, H = this.H, t = 3.2 - this.bossBanner;
-    const a = clamp(t / 0.4, 0, 1) * clamp(this.bossBanner / 0.6, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = a;
-    const y = H * 0.26;
-    const gr = ctx.createLinearGradient(0, 0, W, 0);
-    gr.addColorStop(0, 'rgba(42,31,61,0)'); gr.addColorStop(0.5, 'rgba(42,31,61,0.75)'); gr.addColorStop(1, 'rgba(42,31,61,0)');
-    ctx.fillStyle = gr; ctx.fillRect(0, y - 40, W, 80);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = font(34, 900);
-    outlined(ctx, '夜喰い月が のぼってきた…', W / 2, y - 4, '#ffe0ea', 'rgba(90,30,70,0.9)', 7);
-    ctx.font = font(14, 700); ctx.fillStyle = '#ffc4d6';
-    ctx.fillText('たおせば、夜明け。', W / 2, y + 26);
-    ctx.restore();
   }
 
   // ---- 背景（タイトル） ----------------------------------------------------
@@ -1080,7 +457,7 @@ export class UI {
   portraitImage(id, w, h, mode, locked) {
     if (typeof document === 'undefined') return null;
     const dpr = this.game.dpr || 1;
-    const key = `${id}|${mode}|${locked ? 1 : 0}|${Math.round(w)}x${Math.round(h)}|${dpr.toFixed(2)}|${Object.keys(portraitArt?.expressions || {}).length}`;
+    const key = `${id}|${mode}|${locked ? 1 : 0}|${Math.round(w)}x${Math.round(h)}|${dpr.toFixed(2)}|${portraitArt?.version ?? 0}`;
     let cv = this.thumbCache.get(key);
     if (cv) return cv;
     if (this.thumbCache.size > 40) this.thumbCache.clear();
@@ -1089,7 +466,7 @@ export class UI {
     const c = cv.getContext('2d');
     c.scale(dpr, dpr);
     try {
-      if (mode === 'bust') { const hp = h * 2.7; drawNemuPortrait(c, w / 2, h * 0.5 + hp * 0.89, hp, id, 0.3); }
+      if (mode === 'bust') drawNemuFramed(c, w / 2, h * 0.4, Math.min(h * 0.62, w * 0.95), id, 0.3);   // 顔と胸元
       else drawNemuPortrait(c, w / 2, h, h, id, 0.3);
     } catch { /* noop */ }
     if (locked) {
@@ -1137,7 +514,7 @@ export class UI {
     if (un) {
       try { drawNemuPortrait(ctx, L.px, fy, L.ph, mem.id, t); } catch { /* noop */ }
     } else {
-      const fw = L.ph * 0.7, img = this.portraitImage(mem.id, fw, L.ph, 'full', true);
+      const fw = L.ph * 0.86, img = this.portraitImage(mem.id, fw, L.ph, 'full', true);
       if (img) { ctx.globalAlpha = k * 0.85; ctx.drawImage(img, L.px - fw / 2, fy - L.ph, fw, L.ph); }
       ctx.globalAlpha = k;
       ctx.font = font(Math.min(120, L.ph * 0.16), 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -1349,9 +726,8 @@ export class UI {
     bg.addColorStop(0, 'rgba(34,26,72,0.94)'); bg.addColorStop(1, 'rgba(92,74,150,0.9)');
     ctx.fillStyle = bg; ctx.fill();
     ctx.save(); band(); ctx.clip();
-    const ph = H * 0.46;
     const nx = W * 0.22 - (1 - nk) * W * 0.4;
-    try { drawNemuPortrait(ctx, nx, topH + ph * 0.52, ph, this.lvl.expr, this.t); } catch { /* noop */ }
+    try { drawNemuFramed(ctx, nx, topH * 0.5, topH * 0.62, this.lvl.expr, this.t); } catch { /* noop */ }
     ctx.restore();
     ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
     ctx.beginPath();
