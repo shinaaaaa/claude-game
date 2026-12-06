@@ -4,45 +4,45 @@
   "expressions": {
     "sleepy": {
       "file": "nemu_sleepy.webp",
-      "w": 759,
-      "h": 1100,
-      "faceY": 0.881
+      "w": 763,
+      "h": 900,
+      "faceY": 1.05
     },
     "smile": {
       "file": "nemu_smile.webp",
-      "w": 763,
-      "h": 1100,
-      "faceY": 0.881
+      "w": 771,
+      "h": 900,
+      "faceY": 1.05
     },
     "happy": {
       "file": "nemu_happy.webp",
-      "w": 756,
-      "h": 1100,
-      "faceY": 0.881
+      "w": 766,
+      "h": 900,
+      "faceY": 1.05
     },
     "pout": {
       "file": "nemu_pout.webp",
-      "w": 742,
-      "h": 1100,
-      "faceY": 0.881
+      "w": 772,
+      "h": 900,
+      "faceY": 1.05
     },
     "teary": {
       "file": "nemu_teary.webp",
-      "w": 770,
-      "h": 1100,
-      "faceY": 0.881
+      "w": 772,
+      "h": 900,
+      "faceY": 1.05
     },
     "surprised": {
       "file": "nemu_surprised.webp",
-      "w": 765,
-      "h": 1100,
-      "faceY": 0.881
+      "w": 771,
+      "h": 900,
+      "faceY": 1.05
     },
     "awake": {
       "file": "nemu_awake.webp",
       "w": 765,
-      "h": 1100,
-      "faceY": 0.881
+      "h": 900,
+      "faceY": 1.05
     }
   },
   "sprites": {

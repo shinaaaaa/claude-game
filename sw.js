@@ -1,5 +1,5 @@
 // Offline support: cache every game file; serve from cache, refresh in the background.
-const CACHE = 'nemu-v5';
+const CACHE = 'nemu-v6';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
   './src/main.js', './src/game.js', './src/input.js', './src/util.js', './src/player.js', './src/weapons.js',
