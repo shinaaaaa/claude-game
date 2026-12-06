@@ -1,0 +1,24 @@
+{
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "images": [
+  {
+   "index": 0,
+   "seed": 413944482,
+   "sec": 8.6
+  },
+  {
+   "index": 1,
+   "seed": 598159049,
+   "sec": 8.6
+  },
+  {
+   "index": 2,
+   "seed": 1838009366,
+   "sec": 8.5
+  }
+ ],
+ "prompt_used": "adult, mature female, 1girl, solo, chibi, full body, white background, simple background, very long hair, wavy hair, silver hair, half-closed eyes, purple eyes, pout, puffy cheeks, looking at viewer, lavender nightgown, spaghetti strap, barefoot, standing, hugging pillow, masterpiece, high score, great score, absurdres",
+ "negative_used": "nsfw, explicit, nude, nipples, pussy, penis, sex, child, loli, shota, aged down, toddler, nsfw, explicit, nude, nipples, pussy, sex, cleavage, loli, blush, nose blush, scenery, detailed background, multiple views, lowres, bad anatomy, bad hands, extra digits, missing fingers, worst quality, low quality, low score, bad score, signature, watermark, text, blurry",
+ "ok": true,
+ "sec_total": 25.8
+}
