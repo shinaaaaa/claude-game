@@ -39,7 +39,12 @@
 - Enter / クリック: スタート、リトライ
 
 ## 技術
-- 依存なしの素の JavaScript（ES Modules）+ Canvas 2D + WebAudio。画像・音声ファイル無し。ビルド不要。
+- 素の JavaScript（ES Modules）+ WebAudio。ビルド不要。
+- **ワールドの描画は WebGL（PixiJS 8、`vendor/pixi.min.mjs` を相対パスで import）**。`src/render/` がゲーム状態を毎フレーム読んで描く（ロジックは描画に依存しない。`tests/balance.mjs` は描画なしで動く）。WebGL が使えなければ Pixi の Canvas レンダラに自動で落ちる（`?renderer=canvas` で強制）。`?aa=0` で MSAA を切る（診断用）。
+- 解像度は `min(devicePixelRatio, 3)` 固定（自動品質で解像度は下げない）。論理座標は短辺 540px 以上（`game.viewScale`）。
+- キャンバスは 2 枚重ね：下が `#world`（WebGL、pointer-events:none）、上が `#game`（透明な Canvas 2D。HUD・メニュー・スティック、入力もここ）。
+- 既存の Canvas 2D の絵（悪夢・星のかけら・縁取り・弾・花びら等）は起動時に `src/render/textures.js` が約 2〜3 倍で 2048² のアトラスに焼き込み、ParticleContainer で一括描画する。テレグラフ・ボス・突進の届く範囲などのベクターは `GfxCtx`（Canvas 2D 互換の PIXI.Graphics アダプタ）で既存の描画関数をそのまま動かす。
+- 暗闇は半解像度の RenderTexture（暗い塗り → 光を erase で切り抜き → ビネット・もや・フラッシュ）を拡大して重ね、その上に加算の光、さらに上に危険の層（テレグラフ・縁取り・敵弾）。
 - ワールド座標（無限平面）、カメラ追従。画面座標は CSS px。
 - **dt（実時間）と wdt（世界時間 = dt × game.timeScale）を区別する。**
   - ネムの移動・突進移動は実時間 dt。
@@ -50,6 +55,7 @@
 | ファイル | 担当 | 内容 |
 |---|---|---|
 | `src/main.js`, `src/game.js`, `src/input.js`, `src/util.js` | リード | ループ、状態遷移、時間制御、衝突、カメラ |
+| `src/render/*.js` | 描画担当（リード） | WebGL 描画層。`renderer.js`（Application・層・カメラ）、`textures.js`（焼き込み）、`atlas.js`、`batch.js`（ParticleContainer の即時描画）、`gfx.js`（Canvas 2D 互換 Graphics）、`world.js`（空・地面）、`entities.js`（悪夢・ピックアップ・弾・ネム・モフ）、`fxview.js`（演出・光と闇・文字）、`overlay.js`（危険の層） |
 | `src/characters.js` | キャラクターアーティスト | ネム（ちびキャラ・立ち絵・表情）、モフ、セリフ |
 | `src/player.js`, `src/weapons.js`, `src/enemies.js` | 戦闘エージェント | ネムの操作、突進、連鎖効果、悪夢、ウェーブ、ボス |
 | `src/upgrades.js`, `src/pickups.js`, `src/ui.js` | 進行/UIエージェント | 強化、星のかけら、HUD、各画面、吹き出し |
@@ -61,7 +67,8 @@
 
 ### `game`（`src/game.js`）
 ```
-game.width, game.height, game.ctx, game.canvas, game.dpr
+game.width, game.height, game.viewScale, game.ctx, game.canvas, game.dpr   // ctx/canvas は上の HUD 用 2D キャンバス
+game.renderer     // src/render/renderer.js の Renderer（起動後に main.js が入れる。テストでは null のこともある）
 game.state        // 'title'|'playing'|'levelup'|'paused'|'gameover'|'victory'
 game.time         // 世界経過秒
 game.timeScale    // 現在の時間倍率（0.04〜1）
@@ -88,6 +95,7 @@ game.js は 25 コンボごとに `game.slowMo`、`fx.shatter`、`audio.play('co
 ### `src/characters.js`
 ```
 export function drawNemu(ctx, x, y, o)
+  // （ワールドのネムは src/render の NemuView が描く。drawNemu は 2D 用に残す）
   // ワールド座標のちびキャラ（高さ ~46px×scale）。(x,y) は体の中心＝当たり判定中心。
   // o: {facing:1|-1, state:'idle'|'run'|'dash'|'hurt', t /*実時間*/, aimAngle, lowLight:bool, awake:bool /*一瞬凛とする*/, alpha=1, scale=1}
 export function drawNemuPortrait(ctx, x, y, h, expression, t)
@@ -113,17 +121,23 @@ export class Player {
     explodeOnKill, healOnKill, healOnExplode,
     orbitals /*周回するモフ*/, afterimage /*突進の軌跡が星の帯として残る*/, chainLightning /*流れ星が跳ねる*/, comboDamage
   }
-  update(dt, game), draw(ctx, game), hurt(amount, game, source), heal(amount), get lightRadius()
+  update(dt, game), hurt(amount, game, source), heal(amount), get lightRadius()
 }
+export function drawPlayerOverlay(ctx, game)   // 突進の届く範囲（renderer が GfxCtx で暗闇の上に描く）
+```
+**ネムの着せ替え口**（`game.renderer`）
+```
+setOutfit(spriteSet)   // {idle, run, dash?, hurt?: PIXI.Texture, footY, scale, feet?, anchors?}
+                       //   dash 無し = run を伸ばす、hurt 無し = idle＋揺れ
+setAccessory(anchor, texture | null, opts?)   // anchor: 'head'|'hand'|'waist'
 ```
 
 ### `src/weapons.js`
 ```
-export class Bullet { x,y,vx,vy,r,damage,pierce,dead,crit,hitSet,homing,source, update(wdt, game), draw(ctx, game) }  // 星のかけら弾
-export class EnemyBullet { x,y,vx,vy,r,damage,dead, update(wdt, game), draw(ctx, game) }
+export class Bullet { x,y,vx,vy,r,damage,pierce,dead,crit,hitSet,homing,source, update(wdt, game) }  // 星のかけら弾
+export class EnemyBullet { x,y,vx,vy,r,damage,dead, update(wdt, game) }
 export function performDash(player, game, tx, ty)
 export function updatePlayerWeapons(dt, player, game)
-export function drawPlayerWeapons(ctx, player, game)
 export function onKill(enemy, game, source)
 export function onPlayerHurt(game)
 ```
@@ -132,15 +146,18 @@ export function onPlayerHurt(game)
 ### `src/enemies.js`
 ```
 export class Enemy { x,y,r,hp,maxHp,dead,xpValue,contactDamage,isBoss,type,
-  update(wdt, game), draw(ctx, game), takeDamage(amount, game, {x,y,crit,source}) }
+  update(wdt, game), takeDamage(amount, game, {x,y,crit,source}) }   // 本体の絵は src/render（Boss だけ draw(ctx) を GfxCtx で使う）
 export function createEnemy(type, x, y, game)
+export function drawTelegraphs(ctx, game), forEachThreatRim(game, put), drawEliteHalos(ctx, game), drawBossRim(ctx, game)
+export const ENEMY_ART   // 色・各悪夢の描画関数・縁取り/弾の形（textures.js が焼き込みに使う）
 export class WaveDirector { update(wdt, game) }  // 300 秒でボス
 ```
 悪夢は「止まった世界で読める」よう予備動作（テレグラフ）を明確に。
 
 ### `src/pickups.js`
 ```
-export class Pickup { x,y,r,value,kind /*'xp'|'heal'*/,dead, update(wdt, game), draw(ctx, game), collect(game) }
+export class Pickup { x,y,r,value,kind /*'xp'|'heal'*/,dead, update(wdt, game), collect(game) }
+export const PICKUP_TIERS; export function drawXpSparkle(g, tier); export function drawHealArt(ctx, x, y, variant, phase)  // 焼き込み用
 export function dropFromEnemy(enemy, game)
 ```
 
@@ -171,23 +188,21 @@ export class FX {
   shatter(x, y, intensity)                    // 大コンボ：流れ星と星屑が降り注ぐ
   addLight(x, y, radius = 120, life = 0.5, color)  // 一時的な光源（ワールド座標）
   getShakeOffset() -> {x, y}
-  drawBackground(ctx, game)   // ワールド座標：夢の夜空の地面（雲海・星の野原など）
-  drawWorld(ctx)              // ワールド座標
-  drawLighting(ctx, game)     // 画面座標：夜の暗がり＋ネムの星明かり＋光外の悪夢の目
-                              //   ＋全画面の色かぶせ（ビネット・時間停止のもや・低HPの脈動・フラッシュ）
-  drawScreen(ctx, game)       // 画面座標：時間停止中の「z」と光の粒のみ
+  // fx.js はシミュレーションのみ（パーティクル・光源・揺れ・品質）。絵は src/render/fxview.js と world.js が描く
+  buildLit(game)              // 毎フレーム描画前：光の届く範囲を作る（isLit で使う）
+  isLit(x, y, pad)            // 光の中か（暗闇の中の悪夢は目だけ見せる）
+  tickScreen(game)            // 画面座標の「z」と光の粒の生成（描画は ScreenFxView）
   // 品質（自動調整）
   setQuality(mode)            // 'auto'（既定）|'high'|'mid'|'low'。設定画面から呼ぶ
-  quality -> {mode, level 0..2, name, frameMs, resolutionScale}
-  resolutionScale             // 推奨の描画解像度倍率（high 1 / mid 0.85 / low 0.7）
+  quality -> {mode, level 0..2, name, frameMs}   // 解像度は下げない（WebGL 移行で廃止）
   lowFx                       // true のとき他モジュールも重い装飾（shadowBlur・ctx.filter・大きなグラデ）を省く
 }
 ```
 **演出の負荷と自動品質調整**
 - FX は実フレーム間隔の移動平均（`fx.frameMs`）を見て、プレイ中に 24ms（約 42fps 未満）が 0.6 秒続くと品質を1段下げ、18.5ms 未満が数秒続くと1段上げる（上げ下げを繰り返すと待ち時間が倍々に伸びる）。下げても速くならない場合（省電力モードの 30fps 固定など）は元に戻し、その速さを基準にする。最後の自動レベルは localStorage `nemu.fxQuality` に保存。
-- 段階ごとに変わるもの：パーティクル上限（2000/1000/450）と生成数倍率（1/0.6/0.35）、暗闇を切り抜く光の数（14/9/5）、光の色かぶせ（8/4/2）、星明かりの縁の粒、地面のきらめき密度、遠景の星（low で無し）、遠景の空を半解像度で1枚にまとめる（mid/low）、流れ星のグラデ、衝撃波の太い光、浮き文字の上限、暗闇の中の目の数。
-- 段階に関係なく常に軽くしたもの：全画面の色かぶせ（ビネット・時間停止のもや・低HP・フラッシュ）を半解像度の暗闇レイヤーにまとめて描く（source-over は結合則が成り立つので見た目は同じ）。花びら・羽はキャッシュしたスプライトで描く。星明かりの色かぶせはキャッシュしたスプライト。地面チャンクは視界の外周を1フレーム1枚ずつ先に作る（新しい地面に入ったときの引っかかり対策）。
-- 性能テスト：`node tests/perf.mjs [秒=6] [CPU減速=4] [auto|high|mid|low]`（390×844・DPR3・CPU 4倍減速、悪夢 300 体＋演出を強制）。`HOOK=1` で `resolutionScale` を描画解像度に反映した場合をまねる。`PRECISE=1` で描画区間ごとのラスタ時間を測る。
+- 段階ごとに変わるもの：パーティクル上限（2000/1000/450）と生成数倍率（1/0.6/0.35）、暗闇を切り抜く光の数（14/9/5）、光の色かぶせ（8/4/2）、星明かりの縁の粒、地面のきらめき密度、遠景の星（low で無し）、流れ星のグラデ、衝撃波の太い光、浮き文字の上限、暗闇の中の目の数。
+- 段階に関係なく常に軽くしたもの：全画面の色かぶせ（ビネット・時間停止のもや・低HP・フラッシュ）を半解像度の暗闇 RenderTexture にまとめて描く。花びら・羽・星明かりの色かぶせは焼き込んだスプライト。地面チャンクは視界の外周を1フレーム1枚ずつ先に作る（新しい地面に入ったときの引っかかり対策）。
+- 性能テスト：`node tests/perf.mjs [秒=6] [CPU減速=4] [auto|high|mid|low]`（390×844・DPR3・CPU 4倍減速、悪夢 300 体＋演出を強制）。描画区間ごとの JS 時間（bg/enemies/pickups/fxWorld/light/threats/playerFx/glRender/hud）と 1 フレームの draw call 数を出す。`ABLATE=区間` でその区間を止める、`QS='?aa=0'` で URL クエリ、`EVAL='式'` で計測前に任意の設定。headless はソフトウェア GL（SwiftShader）なのでフレーム間隔は実機より大幅に悲観的。JS 時間と draw call 数を見る。
 
 ### `src/audio.js`
 ```
@@ -211,8 +226,14 @@ export class AudioManager {
 - **効果音**：打撃系は柔らかい飽和（ソフトクリップ）＋ローパスを通した「ざくっ」とした質感。高域は全体で少し下げ、同じ音を連打すると自動で小さくなる（疲れない）。撃破音のベルは連続撃破で音階を上っていく。発音数が多すぎるときは優先度の低い音（hit/shard/pickup 等）を省く。
 - **バックグラウンド**：タブやアプリが隠れると AudioContext を suspend、戻ると resume。iOS の割り込み（電話など）や自動停止の後は、次のタップ・キー入力で再解錠。戻ったときに BGM が溜まった音符を一気に鳴らさないよう、スケジュールを現在時刻へ送る。main.js は隠れたときにプレイ中ならポーズ画面にする（ゲームの時計が止まる）。
 
-## 描画順（game.js）
-クリア → カメラ変換(+揺れ) → fx.drawBackground → pickups → enemies → enemyBullets → bullets → player(+drawPlayerWeapons) → fx.drawWorld → 解除 → fx.drawLighting → fx.drawScreen → ui.drawHUD → 状態別画面
+## 描画順
+**WebGL（`#world`、src/render/renderer.js）** 下から：
+空のグラデ（画面） → [ワールド＝カメラ＋揺れ] 星雲・遠景の星・月 → 夢の地面 → 地面のきらめき → 星のかけら（XP）・回復 → 悪夢（＋ボス・HP バー） → 星のかけら弾 → ネムの足元の光・残像・爆発の輪・流れ星 → ネム → モフ → 演出（星の帯・衝撃波・花びら・星屑・浮き文字、加算）
+→ [画面] 光と闇（半解像度の暗闇 RT ＋加算の光・闇の中の目） → [ワールド] 危険の層（テレグラフ → 縁取り → エリートの輪・ボスの縁 → 敵弾 → 突進の届く範囲）＝暗闇より上で常に読める
+→ [画面] 時間停止の z と光の粒
+タイトル・ギャラリーでは WebGL は一度空にして休む。
+
+**Canvas 2D（`#game`、game.js）**：クリア → ui.drawHUD・スティック → 状態別画面（タイトル・レベルアップ・ポーズ等）
 
 ## 色
 - 夜空: #0b0a1f 〜 #1a1640、ネム: ラベンダー #cbb8f0 / 白 #fbf7ff / 頬 #f5b5c8、星: #fff6d8 / #bfe3ff、悪夢: 墨紫 #2a1f3d + 目 #ff6b8a
@@ -227,7 +248,8 @@ export class AudioManager {
 - 必要XP: `5 + n*4 + n^1.5`、敵の同時最大 ~300、最小 timeScale 0.04
 
 ## テスト
-`node tests/smoke.mjs [秒] [スクショパス]` — Playwright で自動プレイ、コンソールエラー無しを確認。
+`node tests/smoke.mjs [秒] [スクショパス]` — Playwright で自動プレイ、コンソールエラー無しを確認（headless の GL ドライバの「GPU stall due to ReadPixels」は無視）。
+`node tests/perf.mjs` — 上記「演出の負荷」参照。
 
 ## 今後やりたいこと（ユーザー要望・2026-12-06）
 - キャラ追加（ネム以外のプレイアブルキャラ）

@@ -15,10 +15,15 @@
 <style>
   html, body { margin: 0; padding: 0; background: #0b0a1f; overflow: hidden; height: 100%;
     overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; cursor: crosshair; touch-action: none; }
+  canvas { position: fixed; left: 0; top: 0; display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none; }
+  /* 下：ワールド（WebGL）。入力は受けない */
+  #world { pointer-events: none; }
+  /* 上：HUD・メニュー（透明な 2D）。入力はここで受ける */
+  #game { cursor: crosshair; background: transparent; }
 </style>
 </head>
 <body>
+<canvas id="world"></canvas>
 <canvas id="game"></canvas>
 <script type="module" src="./src/main.js"></script>
 </body>

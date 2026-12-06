@@ -217,30 +217,7 @@ export class Enemy {
   }
 
   // ---- 描画 -----------------------------------------------------------------
-  draw(ctx, game) {
-    if (!game._teleOverlay) this.drawTele(ctx, game);
-    // 画面外は描かない（テレグラフは画面内に伸びることがあるので上で描く）
-    const c = game.camera, m = this.r + 40;
-    if (Math.abs(this.x - c.x) > game.width / 2 + m || Math.abs(this.y - c.y) > game.height / 2 + m) return;
-    // 完全な闇の中の墨色の体はほぼ見えないので描かない（縁取りと光る目は暗闇の上に描かれる）
-    if (game.fx.isLit && !game.fx.isLit(this.x, this.y, this.r + 8)) return;
-    const body = (game.realTime || 0) < this.flashUntil ? WHITE : INK;
-    switch (this.type) {
-      case 'sheep': case 'lamb': drawSheep(ctx, this, body); break;
-      case 'eyecloud': drawEyeCloud(ctx, this, body, game); break;
-      case 'crescent': drawCrescent(ctx, this, body); break;
-      case 'weepstar': drawWeepstar(ctx, this, body); break;
-      case 'clock': drawClock(ctx, this, body); break;
-      case 'furball': drawFurball(ctx, this, body); break;
-    }
-    if (this.maxHp >= 100 && this.hp < this.maxHp) {
-      const w = this.r * 1.6;
-      ctx.fillStyle = 'rgba(26,18,41,0.8)';
-      ctx.fillRect(this.x - w / 2, this.y - this.r - 10, w, 3);
-      ctx.fillStyle = DANGER;
-      ctx.fillRect(this.x - w / 2, this.y - this.r - 10, w * Math.max(0, this.hp / this.maxHp), 3);
-    }
-  }
+  // 体は src/render（WebGL）が ENEMY_ART の絵を焼き込んだスプライトで描く。ここはテレグラフだけ。
 
   /** テレグラフ（予備動作）。止まった世界で読めるようにはっきり描く */
   drawTele(ctx, game) {
@@ -410,7 +387,7 @@ function drawWeepstar(ctx, e, body) {
   ctx.fill();
 }
 
-function drawClock(ctx, e, body) {
+function drawClock(ctx, e, body, o = {}) {
   const r = e.r, ringing = e.state === 'ring';
   const jx = ringing ? Math.sin(e.t * 70) * 1.5 : 0;
   const x = e.x + jx, y = e.y;
@@ -437,13 +414,15 @@ function drawClock(ctx, e, body) {
     const a = i * Math.PI / 2;
     ctx.fillRect(x + Math.cos(a) * r * 0.65 - 1.5, y + Math.sin(a) * r * 0.65 - 1.5, 3, 3);
   }
-  // 針
-  const sp = ringing ? 12 : 1;
-  ctx.strokeStyle = '#cbb8f0'; ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(x, y + r * 0.1); ctx.lineTo(x + Math.cos(e.t * sp) * r * 0.55, y + r * 0.1 + Math.sin(e.t * sp) * r * 0.55);
-  ctx.moveTo(x, y + r * 0.1); ctx.lineTo(x + Math.cos(e.t * sp / 12 + 1) * r * 0.35, y + r * 0.1 + Math.sin(e.t * sp / 12 + 1) * r * 0.35);
-  ctx.stroke();
+  // 針（o.hands === false のときは描かない：描画層が回転するスプライトで重ねる。角度は clockHands()）
+  if (o.hands !== false) {
+    const h = clockHands(e);
+    ctx.strokeStyle = CLOCK_HAND; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y + r * 0.1); ctx.lineTo(x + Math.cos(h.a1) * r * 0.55, y + r * 0.1 + Math.sin(h.a1) * r * 0.55);
+    ctx.moveTo(x, y + r * 0.1); ctx.lineTo(x + Math.cos(h.a2) * r * 0.35, y + r * 0.1 + Math.sin(h.a2) * r * 0.35);
+    ctx.stroke();
+  }
   // 不機嫌な目
   ctx.fillStyle = EYE;
   ctx.beginPath();
@@ -455,6 +434,13 @@ function drawClock(ctx, e, body) {
   ctx.moveTo(x - r * 0.48, y - r * 0.5); ctx.lineTo(x - r * 0.14, y - r * 0.38);
   ctx.moveTo(x + r * 0.48, y - r * 0.5); ctx.lineTo(x + r * 0.14, y - r * 0.38);
   ctx.stroke();
+}
+
+const CLOCK_HAND = '#cbb8f0';
+/** 時計の針の角度（長針 a1・短針 a2）。鳴っている間は速く回る */
+function clockHands(e) {
+  const sp = e.state === 'ring' ? 12 : 1;
+  return { a1: e.t * sp, a2: e.t * sp / 12 + 1 };
 }
 
 function drawFurball(ctx, e, body) {
@@ -758,8 +744,8 @@ export class Boss extends Enemy {
     }
   }
 
+  /** ボスの体はベクターのまま描く（描画層が GPU のベクター＝GfxCtx を渡す）。テレグラフは drawTele で別に */
   draw(ctx, game) {
-    if (!game._teleOverlay) this.drawTele(ctx, game);
     const r = this.r;
     const x = this.x, y = this.y + Math.sin(this.t * 1.2) * 6;
     const flash = (game.realTime || 0) < this.flashUntil;
@@ -877,14 +863,11 @@ export function createEnemy(type, x, y, game, o = {}) {
   return new Enemy(type, x, y, game, o);
 }
 
-/** game.js が fx.drawLighting の後にワールド座標変換で呼ぶ「危険の層」。
- *  暗闇とネムの演出（花びら・星屑）の上に、テレグラフ → 悪夢の縁取り（＋被弾の白い閃き）
- *  → 敵弾 の順に描く。呼ばれた後は Enemy.draw 側ではテレグラフを描かない。 */
+/** 「危険の層」（暗闇とネムの演出の上）の順：テレグラフ → 悪夢の縁取り（＋被弾の白い閃き）→ 大きい悪夢の輪・ボスの縁 → 敵弾。
+ *  描画層（src/render）がこの順に呼ぶ。テレグラフはベクター（ctx は Canvas 2D 互換）、縁取りと敵弾は
+ *  paintRim / paintBullet を焼き込んだスプライトを forEachThreatRim の指示どおりに置く。 */
 export function drawTelegraphs(ctx, game) {
-  game._teleOverlay = true;
   for (const e of game.enemies) if (!e.dead) e.drawTele(ctx, game);
-  drawThreatRims(ctx, game);
-  drawEnemyBullets(ctx, game);
 }
 
 /** 現在のパスを「暗い縁＋紅」で描く（テレグラフ共通） */
@@ -971,47 +954,6 @@ function addContour(P, e) {
   }
 }
 
-// 縁取り・敵弾はキャッシュしたスプライトを drawImage で置くだけ（線のラスタ化は毎フレーム高い）。
-const rimCache = new Map();
-let rimScale = 0;
-function spriteCanvas(w, h) {
-  const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h));
-  return c;
-}
-// 回転はスプライトに焼き込む（回転付きの drawImage は等倍・軸平行の数倍重い）
-const ROT_STEPS = 48;
-const qRot = (a) => ((Math.round(a / TAU * ROT_STEPS) % ROT_STEPS) + ROT_STEPS) % ROT_STEPS;
-
-/** kind: 'n' 普通の縁 / 'e' 大きい悪夢の太い縁 / 'f' 被弾の白い閃き。形は揺れ 0 の姿を qi 方向に回したもの。
- *  S = 描き込む先の画素倍率（等倍で置けるように同じ倍率で作る） */
-function rimSprite(e, kind, S, qi) {
-  const face = e.type === 'sheep' || e.type === 'lamb' ? e.face : 1;
-  const key = e.type + '|' + e.r + '|' + face + '|' + kind + '|' + qi;
-  let spr = rimCache.get(key);
-  if (spr) return spr;
-  // ぎりぎりの大きさ（透明な余白も 1 画素ずつ合成されるので、スマホの高 DPR では面積がそのまま重さ）
-  const ext = e.r * (e.type === 'eyecloud' ? 1.65 : e.type === 'weepstar' || e.type === 'crescent' ? 1.3 : 1.25) + 4;
-  const half = Math.ceil(ext * S);
-  const c = spriteCanvas(half * 2, half * 2);
-  const g = c.getContext('2d');
-  g.setTransform(S, 0, 0, S, half, half);
-  if (qi) g.rotate(qi / ROT_STEPS * TAU);
-  g.lineJoin = 'round';
-  const P = new Path2D();
-  addContour(P, { type: e.type, r: e.r, face, x: 0, y: 0, t: 0, seed: 0, rot: 0, state: 'move' });
-  if (kind === 'f') {
-    g.globalAlpha = 0.85; g.fillStyle = WHITE; g.fill(P);
-    g.globalAlpha = 1; g.strokeStyle = WHITE; g.lineWidth = 2.2; g.stroke(P);
-  } else {
-    const big = kind === 'e';
-    g.globalAlpha = big ? 0.65 : 0.55; g.strokeStyle = DANGER_INK; g.lineWidth = big ? 6.5 : 4; g.stroke(P);
-    g.globalAlpha = big ? 1 : 0.95; g.strokeStyle = DANGER; g.lineWidth = big ? 3 : 1.7; g.stroke(P);
-  }
-  spr = { c, half };
-  rimCache.set(key, spr);
-  return spr;
-}
 /** 各 draw* と同じ揺れ（位置のずれと回転）。スプライトをここに置く */
 function rimPose(e, out) {
   let dy = 0, rot = 0, dx = 0;
@@ -1028,91 +970,30 @@ function rimPose(e, out) {
 }
 const _pose = { x: 0, y: 0, rot: 0 };
 
-/** 単位行列の ctx に、ワールド座標 (x,y) を M で画素へ移して等倍・整数位置で置く（いちばん速い経路） */
-function putSprite(ctx, M, spr, x, y) {
-  ctx.drawImage(spr.c, Math.round(M.a * x + M.e) - spr.half, Math.round(M.d * y + M.f) - spr.half);
+/** 縁取りの絵の半径（スプライトの大きさ） */
+function rimExtent(type, r) {
+  return r * (type === 'eyecloud' ? 1.65 : type === 'weepstar' || type === 'crescent' ? 1.3 : 1.25) + 4;
 }
 
-/** 悪夢の縁取り：暗闇の中でも、花びらの嵐の中でも輪郭が読める紅のリム。
- *  星明かりの近く（すぐ脅威になる）はくっきり、遠くの闇は控えめ（夜の奥行き）。
- *  大きい悪夢（時計・大毛玉）は太い縁＋外側の輪、ボスはさらに太く脈打つ。当たった瞬間は白く閃く。 */
-/** 描き込む先の画素倍率（ワールド 1 単位 = M.a 画素）。変わったらスプライトを作り直す */
-function spriteScale(M) {
-  const S = M.a || 1;
-  if (Math.abs(S - rimScale) > 1e-3) { rimCache.clear(); rimScale = S; }
-  return rimScale;
+/** 縁取りを原点に描く。kind: 'n' 普通の縁 / 'e' 大きい悪夢の太い縁 / 'f' 被弾の白い閃き（揺れ 0・回転 0・右向きの姿） */
+function paintRim(g, type, r, kind) {
+  g.lineJoin = 'round';
+  const P = new Path2D();
+  addContour(P, { type, r, face: 1, x: 0, y: 0, t: 0, seed: 0, rot: 0, state: 'move' });
+  if (kind === 'f') {
+    g.globalAlpha = 0.85; g.fillStyle = WHITE; g.fill(P);
+    g.globalAlpha = 1; g.strokeStyle = WHITE; g.lineWidth = 2.2; g.stroke(P);
+  } else {
+    const big = kind === 'e';
+    g.globalAlpha = big ? 0.65 : 0.55; g.strokeStyle = DANGER_INK; g.lineWidth = big ? 6.5 : 4; g.stroke(P);
+    g.globalAlpha = big ? 1 : 0.95; g.strokeStyle = DANGER; g.lineWidth = big ? 3 : 1.7; g.stroke(P);
+  }
+  g.globalAlpha = 1;
 }
 
-function drawThreatRims(ctx, game) {
-  const E = game.enemies;
-  if (!E.length) return;
-  const c = game.camera, hw = game.width / 2 + 60, hh = game.height / 2 + 60;
-  const now = game.realTime || 0;
-  const p = game.player;
-  let near2 = 260 * 1.15;
-  if (p) { const lr = p.lightRadius; if (typeof lr === 'number' && lr > 0) near2 = lr * 1.15; }
-  near2 *= near2;
-  // 最低画質では、遠くの闇の中の雑魚は縁を省く（目の光と少し明るい闇で読める）
-  const farRims = !(game.fx && game.fx.qLevel === 0);
-  const M = ctx.getTransform();
-  const S = spriteScale(M);
-  let boss = null, halo = null;
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  for (const e of E) {
-    if (e.dead) continue;
-    if (Math.abs(e.x - c.x) > hw + e.r || Math.abs(e.y - c.y) > hh + e.r) continue;
-    if (e.isBoss) { boss = e; continue; }
-    const elite = isElite(e);
-    const near = elite || !p || dist2(e.x, e.y, p.x, p.y) < near2;
-    const flashing = e.flashUntil > 0 && now < e.flashUntil + 0.05;
-    if (!near && !farRims && !flashing) continue;
-    const pose = rimPose(e, _pose);
-    if (elite) (halo ||= []).push(e);
-    const qi = pose.rot ? qRot(pose.rot) : 0;
-    ctx.globalAlpha = near ? 1 : 0.6;
-    putSprite(ctx, M, rimSprite(e, elite ? 'e' : 'n', S, qi), pose.x, pose.y);
-    if (flashing) {
-      ctx.globalAlpha = 1;
-      putSprite(ctx, M, rimSprite(e, 'f', S, qi), pose.x, pose.y);
-    }
-  }
-  ctx.setTransform(M);
-  if (halo) {
-    ctx.globalAlpha = 0.3 + 0.25 * (0.5 + 0.5 * Math.sin(now * 5));
-    ctx.strokeStyle = DANGER; ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (const e of halo) { const hr = e.r * 1.45; ctx.moveTo(e.x + hr, e.y); ctx.arc(e.x, e.y, hr, 0, TAU); }
-    ctx.stroke();
-  }
-  if (boss) {
-    const x = boss.x, y = boss.y + Math.sin(boss.t * 1.2) * 6, r = boss.r;
-    const pulse = 0.5 + 0.5 * Math.sin(now * 3);
-    const a = boss.alpha ?? 1;
-    ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
-    ctx.globalAlpha = 0.7 * a; ctx.strokeStyle = DANGER_INK; ctx.lineWidth = 8; ctx.stroke();
-    ctx.globalAlpha = a; ctx.strokeStyle = DANGER; ctx.lineWidth = 3.5; ctx.stroke();
-    // 被弾：白い縁だけ（ボスは連続で斬られるので、体を塗ると顔と予備動作が隠れる）
-    if (boss.flashUntil > 0 && now < boss.flashUntil + 0.05) {
-      ctx.globalAlpha = a; ctx.strokeStyle = WHITE; ctx.lineWidth = 3; ctx.stroke();
-    }
-    ctx.beginPath(); ctx.arc(x, y, r + 9 + pulse * 4, 0, TAU);
-    ctx.globalAlpha = (0.25 + 0.3 * pulse) * a; ctx.strokeStyle = DANGER; ctx.lineWidth = 2; ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** 敵弾のスプライト（qi 方向）：紅の芯＋暗い縁の涙、丸い頭が進行方向・尖った尾が後ろ、頭に淡い芯 */
-function bulletSprite(r, S, qi) {
-  const key = 'b|' + r + '|' + qi;
-  let spr = rimCache.get(key);
-  if (spr) return spr;
+/** 敵弾を原点に +x 向きで描く：紅の芯＋暗い縁の涙、丸い頭が進行方向・尖った尾が後ろ、頭に淡い芯 */
+function paintBullet(g, r) {
   const R = r + 2, tail = r * 2.8 + 3;
-  const half = Math.ceil((tail + 3) * S);
-  const c = spriteCanvas(half * 2, half * 2);
-  const g = c.getContext('2d');
-  g.setTransform(S, 0, 0, S, half, half);
-  g.rotate(qi / ROT_STEPS * TAU);
   g.lineJoin = 'round';
   g.beginPath();
   g.arc(0, 0, R, -Math.PI / 2, Math.PI / 2);
@@ -1122,29 +1003,80 @@ function bulletSprite(r, S, qi) {
   g.globalAlpha = 1; g.fillStyle = DANGER; g.fill();
   g.fillStyle = DANGER_HOT;
   g.beginPath(); g.arc(r * 0.2, 0, r * 0.42, 0, TAU); g.fill();
-  spr = { c, half };
-  rimCache.set(key, spr);
-  return spr;
 }
 
-/** 敵弾：紅の芯＋暗い縁の涙。ネムの淡い光の粒とは形も色も違う「当たると痛いもの」の印。
- *  weapons.js の EnemyBullet.draw（暗闇の下）を上から覆う。 */
-function drawEnemyBullets(ctx, game) {
-  const B = game.enemyBullets;
-  if (!B || !B.length) return;
-  const c = game.camera, hw = game.width / 2 + 40, hh = game.height / 2 + 40;
-  const M = ctx.getTransform();
-  const S = spriteScale(M);
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalAlpha = 1;
-  for (const b of B) {
-    if (b.dead) continue;
-    if (Math.abs(b.x - c.x) > hw || Math.abs(b.y - c.y) > hh) continue;
-    putSprite(ctx, M, bulletSprite(b.r || 7, S, qRot(Math.atan2(b.vy, b.vx))), b.x, b.y);
+/**
+ * 悪夢の縁取り：暗闇の中でも、花びらの嵐の中でも輪郭が読める紅のリム。
+ * 星明かりの近く（すぐ脅威になる）はくっきり、遠くの闇は控えめ（夜の奥行き）。
+ * 大きい悪夢（時計・大毛玉）は太い縁＋外側の輪、ボスはさらに太く脈打つ。当たった瞬間は白く閃く。
+ * put(e, kind, alpha, pose) をそれぞれに呼ぶ（kind: 'n'|'e'|'f'、pose = {x, y, rot}、sheep/lamb は e.face で左右反転）。
+ * 戻り値 {boss, halo}：ボスと、外側の輪を描く大きい悪夢（drawEliteHalos / drawBossRim に渡す）。
+ */
+export function forEachThreatRim(game, put) {
+  const E = game.enemies;
+  const res = { boss: null, halo: null };
+  if (!E.length) return res;
+  const c = game.camera, hw = game.width / 2 + 60, hh = game.height / 2 + 60;
+  const now = game.realTime || 0;
+  const p = game.player;
+  let near2 = 260 * 1.15;
+  if (p) { const lr = p.lightRadius; if (typeof lr === 'number' && lr > 0) near2 = lr * 1.15; }
+  near2 *= near2;
+  // 最低画質では、遠くの闇の中の雑魚は縁を省く（目の光と少し明るい闇で読める）
+  const farRims = !(game.fx && game.fx.qLevel === 0);
+  for (const e of E) {
+    if (e.dead) continue;
+    if (Math.abs(e.x - c.x) > hw + e.r || Math.abs(e.y - c.y) > hh + e.r) continue;
+    if (e.isBoss) { res.boss = e; continue; }
+    const elite = isElite(e);
+    const near = elite || !p || dist2(e.x, e.y, p.x, p.y) < near2;
+    const flashing = e.flashUntil > 0 && now < e.flashUntil + 0.05;
+    if (!near && !farRims && !flashing) continue;
+    const pose = rimPose(e, _pose);
+    if (elite) (res.halo ||= []).push(e);
+    put(e, elite ? 'e' : 'n', near ? 1 : 0.6, pose);
+    if (flashing) put(e, 'f', 1, pose);
   }
-  ctx.restore();
+  return res;
 }
+
+/** 大きい悪夢の外側の脈打つ輪 */
+export function drawEliteHalos(ctx, game, halo) {
+  if (!halo || !halo.length) return;
+  const now = game.realTime || 0;
+  ctx.globalAlpha = 0.3 + 0.25 * (0.5 + 0.5 * Math.sin(now * 5));
+  ctx.strokeStyle = DANGER; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (const e of halo) { const hr = e.r * 1.45; ctx.moveTo(e.x + hr, e.y); ctx.arc(e.x, e.y, hr, 0, TAU); }
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+/** ボスの太い紅の縁と脈打つ外輪（被弾は白い縁だけ：体を塗ると顔と予備動作が隠れる） */
+export function drawBossRim(ctx, game, boss) {
+  if (!boss) return;
+  const now = game.realTime || 0;
+  const x = boss.x, y = boss.y + Math.sin(boss.t * 1.2) * 6, r = boss.r;
+  const pulse = 0.5 + 0.5 * Math.sin(now * 3);
+  const a = boss.alpha ?? 1;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+  ctx.globalAlpha = 0.7 * a; ctx.strokeStyle = DANGER_INK; ctx.lineWidth = 8; ctx.stroke();
+  ctx.globalAlpha = a; ctx.strokeStyle = DANGER; ctx.lineWidth = 3.5; ctx.stroke();
+  if (boss.flashUntil > 0 && now < boss.flashUntil + 0.05) {
+    ctx.globalAlpha = a; ctx.strokeStyle = WHITE; ctx.lineWidth = 3; ctx.stroke();
+  }
+  ctx.beginPath(); ctx.arc(x, y, r + 9 + pulse * 4, 0, TAU);
+  ctx.globalAlpha = (0.25 + 0.3 * pulse) * a; ctx.strokeStyle = DANGER; ctx.lineWidth = 2; ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+/** 描画層（src/render/textures.js）が焼き込みに使う、悪夢の絵とその部品 */
+export const ENEMY_ART = {
+  INK, INK_L, INK_D, EYE, WHITE, DANGER, DANGER_HOT, DANGER_INK, CLOCK_HAND,
+  DEFS, FUR_TIERS,
+  drawSheep, drawEyeCloud, drawCrescent, drawWeepstar, drawClock, drawFurball, clockHands,
+  paintRim, paintBullet, rimExtent, rimPose,
+};
 
 // ---------------------------------------------------------------------------
 export class WaveDirector {

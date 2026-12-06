@@ -1,6 +1,6 @@
 // 戦闘エージェント: ネム（操作・星明かり・被弾）
-import { updatePlayerWeapons, drawPlayerWeapons, drawOrbitals, performDash, predictDash, dashReach, onPlayerHurt, sfx } from './weapons.js';
-import { drawNemu, drawMofu, sayLine } from './characters.js';
+import { updatePlayerWeapons, performDash, predictDash, dashReach, onPlayerHurt, sfx } from './weapons.js';
+import { sayLine } from './characters.js';
 import { TAU, clamp } from './util.js';
 
 /** 初期ステータス。upgrades.js はここに加算/乗算する。 */
@@ -143,34 +143,9 @@ export class Player {
     this.light = Math.min(this.maxLight, this.light + amount);
   }
 
-  draw(ctx, game) {
-    const t = game.realTime || 0;
-    const x = this.x, y = this.y;
-
-    // 足元の柔らかい星明かり
-    const g = ctx.createRadialGradient(x, y + 16, 2, x, y + 16, 40);
-    g.addColorStop(0, 'rgba(255,246,216,0.42)');
-    g.addColorStop(0.5, 'rgba(203,184,240,0.18)');
-    g.addColorStop(1, 'rgba(203,184,240,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.ellipse(x, y + 16, 40, 15, 0, 0, TAU); ctx.fill();
-
-    drawPlayerWeapons(ctx, this, game);
-
-    let state = 'idle';
-    if (this.dashing) state = 'dash';
-    else if (this.hurtTimer > 0) state = 'hurt';
-    else if (this.moving) state = 'run';
-    const alpha = this.invuln > 0 && !this.dashing ? (Math.floor(t * 18) % 2 ? 0.35 : 0.9) : 1;
-    drawNemu(ctx, x, y, {
-      facing: this.facing, state, t, aimAngle: this.aimAngle,
-      lowLight: this.light / this.maxLight < 0.3, awake: this.awakeTimer > 0, alpha,
-    });
-
-    drawOrbitals(ctx, this, game, drawMofu);
-
-    // 突進のチャージと届く範囲は暗がりの上に drawPlayerOverlay で描く
-  }
+  // 描画は src/render：ネム本体（assets/nemu のちびスプライト）は entities.js の NemuView、
+  // 足元の光・突進の残像・爆発の輪・流れ星・モフは PlayerFxView / OrbitalView。
+  // 突進のチャージと届く範囲は暗がりの上に drawPlayerOverlay（下）で描く。
 }
 
 function starPath(ctx, x, y, R, r) {

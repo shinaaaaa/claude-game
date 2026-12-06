@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const seconds = Number(process.argv[2] || 20);
 const shot = process.argv[3];
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webp': 'image/webp' };
 const server = http.createServer((req, res) => {
   const p = path.join(root, decodeURIComponent(req.url.split('?')[0]).replace(/^\/$/, '/index.html'));
   if (!p.startsWith(root) || !fs.existsSync(p)) { res.writeHead(404); return res.end(); }
@@ -25,7 +25,9 @@ const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e.stack || e)));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+// headless Chromium の GPU ドライバの性能メッセージ（ReadPixels の待ち）はゲームのエラーではない
+const benign = (t) => /GL Driver Message|GPU stall due to ReadPixels/.test(t);
+page.on('console', (m) => { if (m.type() === 'error' && !benign(m.text())) errors.push(m.text()); });
 await page.goto(url);
 await page.waitForTimeout(500);
 await page.mouse.click(640, 360); // start

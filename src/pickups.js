@@ -11,34 +11,70 @@ const TIERS = [
 ];
 const tierOf = (v) => TIERS.findIndex((t) => v <= t.max);
 
-// 毎フレーム shadowBlur を使うと重いので、きらめきスプライトを事前に描いておく
-const sprites = new Map();
-function sparkleSprite(tier) {
-  if (sprites.has(tier)) return sprites.get(tier);
-  if (typeof document === 'undefined') return null;
+export const PICKUP_TIERS = TIERS;
+
+/** 星のかけらのきらめき（tier ごと）を原点中心に描く。大きさ = size×6 の正方形。描画層が焼き込む */
+export function drawXpSparkle(g, tier) {
   const t = TIERS[tier];
-  const S = Math.ceil(t.size * 6);
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d');
-  const cx = S / 2;
-  const grad = g.createRadialGradient(cx, cx, 0, cx, cx, S / 2);
+  const S = t.size * 6;
+  const grad = g.createRadialGradient(0, 0, 0, 0, 0, S / 2);
   grad.addColorStop(0, hexA(t.glow, 0.75));
   grad.addColorStop(0.35, hexA(t.glow, 0.25));
   grad.addColorStop(1, hexA(t.glow, 0));
   g.fillStyle = grad;
-  g.fillRect(0, 0, S, S);
+  g.fillRect(-S / 2, -S / 2, S, S);
   // 4 方向のきらめき
   g.fillStyle = t.core;
-  starPath(g, cx, cx, t.size * 1.35, t.size * 0.32, 4);
+  starPath(g, 0, 0, t.size * 1.35, t.size * 0.32, 4);
   g.fill();
   g.fillStyle = hexA(t.glow, 0.9);
-  starPath(g, cx, cx, t.size * 0.75, t.size * 0.2, 4, Math.PI / 4);
+  starPath(g, 0, 0, t.size * 0.75, t.size * 0.2, 4, Math.PI / 4);
   g.fill();
   g.fillStyle = '#fff';
-  g.beginPath(); g.arc(cx, cx, t.size * 0.28, 0, TAU); g.fill();
-  sprites.set(tier, c);
-  return c;
+  g.beginPath(); g.arc(0, 0, t.size * 0.28, 0, TAU); g.fill();
+}
+
+/** 回復アイテムを (x, y) に描く。variant 0: ホットミルク（湯気は phase で揺れる）/ 1: 三日月のひかり */
+export function drawHealArt(ctx, x, y, variant, phase) {
+  const t = phase;
+  ctx.save();
+  // ほのかな光
+  const g = ctx.createRadialGradient(x, y, 0, x, y, 30);
+  g.addColorStop(0, 'rgba(255,236,200,0.55)');
+  g.addColorStop(1, 'rgba(255,236,200,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(x, y, 30, 0, TAU); ctx.fill();
+  if (variant === 1) {
+    // 三日月のひかり（欠けた部分は抜く：光の上でも欠けて見えるよう、別のキャンバスで抜いてから重ねる）
+    const c = document.createElement('canvas');
+    const k = Math.max(1, Math.abs(ctx.getTransform().a));
+    c.width = c.height = Math.ceil(24 * k);
+    const m = c.getContext('2d');
+    m.scale(k, k); m.translate(12, 12);
+    m.fillStyle = '#fff3c8';
+    m.beginPath(); m.arc(0, 0, 10, 0, TAU); m.fill();
+    m.globalCompositeOperation = 'destination-out';
+    m.beginPath(); m.arc(5, -3, 9, 0, TAU); m.fill();
+    ctx.drawImage(c, x - 12, y - 12, 24, 24);
+  } else {
+    // ホットミルク（マグカップ）
+    ctx.fillStyle = '#fbf7ff';
+    ctx.strokeStyle = '#cbb8f0'; ctx.lineWidth = 1.5;
+    roundRect(ctx, x - 7, y - 6, 13, 13, 3); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x + 7, y + 0.5, 3.5, -Math.PI / 2, Math.PI / 2); ctx.stroke();
+    ctx.fillStyle = '#f5b5c8';
+    ctx.beginPath(); ctx.arc(x - 0.5, y + 1.5, 2.2, 0, TAU); ctx.fill();
+    // 湯気
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.3;
+    for (let i = 0; i < 2; i++) {
+      const ox = x - 3 + i * 5;
+      ctx.beginPath();
+      ctx.moveTo(ox, y - 8);
+      ctx.quadraticCurveTo(ox + Math.sin(t + i) * 3, y - 12, ox, y - 16);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
 }
 
 function hexA(hex, a) {
@@ -109,57 +145,7 @@ export class Pickup {
     if (this.kind === 'heal' && this.age > 45) this.dead = true; // 放置された回復はやがて消える
   }
 
-  draw(ctx, game) {
-    const bob = Math.sin(this.phase) * 2;
-    if (this.kind === 'heal') return this.drawHeal(ctx, bob);
-    const spr = sparkleSprite(this.tier);
-    const tw = 0.85 + Math.sin(this.phase * 1.7) * 0.15;
-    if (spr) {
-      const s = spr.width * tw;
-      ctx.drawImage(spr, this.x - s / 2, this.y - s / 2 + bob, s, s);
-    } else {
-      ctx.fillStyle = TIERS[this.tier].core;
-      ctx.beginPath(); ctx.arc(this.x, this.y + bob, this.r * 0.6, 0, TAU); ctx.fill();
-    }
-  }
-
-  drawHeal(ctx, bob) {
-    const x = this.x, y = this.y + bob;
-    const t = this.phase;
-    ctx.save();
-    // ほのかな光
-    const g = ctx.createRadialGradient(x, y, 0, x, y, 30);
-    g.addColorStop(0, 'rgba(255,236,200,0.55)');
-    g.addColorStop(1, 'rgba(255,236,200,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(x, y, 30, 0, TAU); ctx.fill();
-    if (this.variant === 1) {
-      // 三日月のひかり
-      ctx.fillStyle = '#fff3c8';
-      ctx.beginPath(); ctx.arc(x, y, 10, 0, TAU); ctx.fill();
-      ctx.globalCompositeOperation = 'destination-out';
-      ctx.beginPath(); ctx.arc(x + 5, y - 3, 9, 0, TAU); ctx.fill();
-      ctx.globalCompositeOperation = 'source-over';
-    } else {
-      // ホットミルク（マグカップ）
-      ctx.fillStyle = '#fbf7ff';
-      ctx.strokeStyle = '#cbb8f0'; ctx.lineWidth = 1.5;
-      roundRect(ctx, x - 7, y - 6, 13, 13, 3); ctx.fill(); ctx.stroke();
-      ctx.beginPath(); ctx.arc(x + 7, y + 0.5, 3.5, -Math.PI / 2, Math.PI / 2); ctx.stroke();
-      ctx.fillStyle = '#f5b5c8';
-      ctx.beginPath(); ctx.arc(x - 0.5, y + 1.5, 2.2, 0, TAU); ctx.fill();
-      // 湯気
-      ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.3;
-      for (let i = 0; i < 2; i++) {
-        const ox = x - 3 + i * 5;
-        ctx.beginPath();
-        ctx.moveTo(ox, y - 8);
-        ctx.quadraticCurveTo(ox + Math.sin(t + i) * 3, y - 12, ox, y - 16);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
+  // 描画は src/render（焼き込んだきらめき／回復のスプライト。上下の揺れ = sin(phase)×2、tier・variant・phase で姿を選ぶ）
 
   collect(game) {
     if (this.dead) return;

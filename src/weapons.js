@@ -107,28 +107,7 @@ export class Bullet {
       }
     }
   }
-  draw(ctx) {
-    const a = this.spin + this.age * 9;
-    const s = this.r * (this.crit ? 1.5 : 1.15);
-    // 尾
-    ctx.strokeStyle = this.crit ? 'rgba(255,233,168,0.5)' : 'rgba(191,227,255,0.45)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(this.x, this.y);
-    ctx.lineTo(this.x - this.vx * 0.035, this.y - this.vy * 0.035);
-    ctx.stroke();
-    // 4 点の星
-    ctx.fillStyle = this.crit ? '#ffe9a8' : '#fff6d8';
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const ang = a + i * Math.PI / 4;
-      const rad = i % 2 ? s * 0.38 : s * 1.35;
-      const px = this.x + Math.cos(ang) * rad, py = this.y + Math.sin(ang) * rad;
-      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
-  }
+  // 描画は src/render/entities.js（ShardView）：尾の線＋回る 4 点の星
 }
 
 // ---- 悪夢の涙弾 --------------------------------------------------------------
@@ -147,27 +126,7 @@ export class EnemyBullet {
     this.life -= wdt;
     if (this.life <= 0) this.dead = true;
   }
-  draw(ctx) {
-    const a = Math.atan2(this.vy, this.vx);
-    const r = this.r, c = Math.cos(a), s = Math.sin(a);
-    // 涙のしずく：丸い頭が進行方向、尖った尾が後ろ
-    ctx.fillStyle = '#ff6b8a';
-    ctx.beginPath();
-    ctx.arc(this.x, this.y, r + 2, a - Math.PI / 2, a + Math.PI / 2);
-    ctx.lineTo(this.x - c * (r * 2.8 + 2), this.y - s * (r * 2.8 + 2));
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#bfe3ff';
-    ctx.beginPath();
-    ctx.arc(this.x, this.y, r, a - Math.PI / 2, a + Math.PI / 2);
-    ctx.lineTo(this.x - c * r * 2.6, this.y - s * r * 2.6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#fbf7ff';
-    ctx.beginPath();
-    ctx.arc(this.x + c * r * 0.3 - s * r * 0.3, this.y + s * r * 0.3 + c * r * 0.3, r * 0.3, 0, TAU);
-    ctx.fill();
-  }
+  // 描画は暗闇の上の「危険の層」（enemies.js の paintBullet を焼き込んだスプライト、src/render/overlay.js）
 }
 
 // ---- 突進 -------------------------------------------------------------------
@@ -485,63 +444,4 @@ export function updatePlayerWeapons(dt, p, game) {
   if (w.rings.length && w.rings.some((r) => r.life <= 0)) w.rings = w.rings.filter((r) => r.life > 0);
 }
 
-export function drawPlayerWeapons(ctx, p, game) {
-  const w = W(p), s = p.stats;
-  const t = game.realTime || 0;
-  ctx.lineCap = 'round';
-  // 残像の帯
-  for (const tr of w.trails) {
-    const a = clamp(tr.life / tr.max, 0, 1);
-    ctx.strokeStyle = `rgba(203,184,240,${0.28 * a})`;
-    ctx.lineWidth = s.dashWidth * 0.7;
-    ctx.beginPath(); ctx.moveTo(tr.x1, tr.y1); ctx.lineTo(tr.x2, tr.y2); ctx.stroke();
-    ctx.strokeStyle = `rgba(255,246,216,${0.45 * a})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(tr.x1, tr.y1); ctx.lineTo(tr.x2, tr.y2); ctx.stroke();
-    ctx.fillStyle = `rgba(255,246,216,${0.8 * a})`;
-    for (let i = 0; i < 7; i++) {
-      const k = (i + 0.5) / 7;
-      const tw = 1.2 + Math.sin(t * 8 + i * 2.3) * 0.9;
-      const off = Math.sin(i * 12.9898) * s.dashWidth * 0.25;
-      const dx = tr.x2 - tr.x1, dy = tr.y2 - tr.y1, l = Math.hypot(dx, dy) || 1;
-      const x = tr.x1 + dx * k - (dy / l) * off, y = tr.y1 + dy * k + (dx / l) * off;
-      ctx.fillRect(x - tw, y - tw, tw * 2, tw * 2);
-    }
-  }
-  // 爆発の輪
-  for (const r of w.rings) {
-    const k = 1 - r.life / r.max;
-    ctx.strokeStyle = `rgba(${r.color},${0.7 * (1 - k)})`;
-    ctx.lineWidth = 3 + 6 * (1 - k);
-    ctx.beginPath(); ctx.arc(r.x, r.y, r.r * (0.4 + 0.6 * k), 0, TAU); ctx.stroke();
-  }
-  // 流れ星（チェイン）
-  for (const b of w.bolts) {
-    const a = clamp(b.life / b.max, 0, 1);
-    const dx = b.x2 - b.x1, dy = b.y2 - b.y1, l = Math.hypot(dx, dy) || 1;
-    const nx = -dy / l, ny = dx / l;
-    ctx.strokeStyle = `rgba(191,227,255,${0.9 * a})`;
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(b.x1, b.y1);
-    for (let i = 1; i < 5; i++) {
-      const k = i / 5, o = Math.sin(b.seed + i * 7.1) * 10;
-      ctx.lineTo(b.x1 + dx * k + nx * o, b.y1 + dy * k + ny * o);
-    }
-    ctx.lineTo(b.x2, b.y2); ctx.stroke();
-    ctx.fillStyle = `rgba(255,246,216,${a})`;
-    ctx.beginPath(); ctx.arc(b.x2, b.y2, 5 * a + 2, 0, TAU); ctx.fill();
-  }
-  ctx.lineCap = 'butt';
-}
-
-/** 周回するモフ（プレイヤー本体の手前に描く） */
-export function drawOrbitals(ctx, p, game, drawMofu) {
-  const s = p.stats, w = W(p);
-  const n = Math.floor(s.orbitals || 0);
-  if (n <= 0) return;
-  const R = 62 + n * 5;
-  for (let i = 0; i < n; i++) {
-    const a = w.orbitAngle + (i / n) * TAU;
-    drawMofu(ctx, p.x + Math.cos(a) * R, p.y + Math.sin(a) * R, 22, game.realTime + i, { angle: a });
-  }
-}
+// 突進の残像・爆発の輪・流れ星（w.trails / w.rings / w.bolts）とモフ（w.orbitAngle）の描画は src/render/entities.js

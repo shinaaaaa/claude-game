@@ -1,7 +1,7 @@
 import { input, attachInput, drawStick } from './input.js';
 import { compact, dist2 } from './util.js';
-import { Player, drawPlayerOverlay } from './player.js';
-import { WaveDirector, drawTelegraphs } from './enemies.js';
+import { Player } from './player.js';
+import { WaveDirector } from './enemies.js';
 import { FX } from './fx.js';
 import { AudioManager } from './audio.js';
 import { UI } from './ui.js';
@@ -15,8 +15,11 @@ export const MIN_TIME_SCALE = 0.04;
 const COMBO_WINDOW = 2.0; // world-seconds
 
 export class Game {
+  /** canvas = HUD・メニュー用の透明な 2D キャンバス（いちばん上、入力もここ）。
+   *  ワールドは this.renderer（src/render、WebGL）が下のキャンバスに描く。main.js が作って付ける */
   constructor(canvas) {
     this.canvas = canvas;
+    this.renderer = null;
     this.ctx = canvas.getContext('2d');
     this.input = input;
     this.fx = new FX();
@@ -45,12 +48,12 @@ export class Game {
     this.width = iw / viewScale;
     this.height = ih / viewScale;
     this.portrait = ih > iw;
-    // `dpr` = backing-store pixels per logical px (other modules size offscreens with it)
-    const rk = this.fx?.resolutionScale ?? 1; // adaptive quality lowers backing resolution
-    const pr = Math.min(window.devicePixelRatio || 1, 2) * rk;
+    // `dpr` = 2D オーバーレイの画素 / 論理 px（ui.js などがオフスクリーンの大きさに使う）。常にフル解像度
+    const pr = Math.min(window.devicePixelRatio || 1, 3);
     this.dpr = pr * viewScale;
     this.canvas.width = Math.floor(iw * pr);
     this.canvas.height = Math.floor(ih * pr);
+    this.renderer?.resize(this);
   }
 
   resetWorld() {
@@ -329,33 +332,15 @@ export class Game {
   }
 
   // ---- render -------------------------------------------------------------
+  // ワールドは WebGL（src/render/renderer.js）。HUD・各画面はその上の透明な 2D キャンバス（ui.js）。
   draw() {
+    this.renderer?.render(this);
     const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#05060a';
-    ctx.fillRect(0, 0, this.width, this.height);
 
     if (this.state !== 'title' && this.state !== 'gallery') {
-      const sh = this.fx.getShakeOffset();
-      ctx.save();
-      ctx.translate(Math.round(this.width / 2 - this.camera.x + sh.x), Math.round(this.height / 2 - this.camera.y + sh.y));
-      this.fx.drawBackground(ctx, this);
-      for (const k of this.pickups) k.draw(ctx, this);
-      for (const e of this.enemies) e.draw(ctx, this);
-      for (const b of this.enemyBullets) b.draw(ctx, this);
-      for (const b of this.bullets) b.draw(ctx, this);
-      this.player.draw(ctx, this);
-      this.fx.drawWorld(ctx);
-      ctx.restore();
-
-      this.fx.drawLighting(ctx, this);
-      // attack telegraphs on top of the darkness so they stay readable in the frozen world
-      ctx.save();
-      ctx.translate(Math.round(this.width / 2 - this.camera.x + sh.x), Math.round(this.height / 2 - this.camera.y + sh.y));
-      drawTelegraphs(ctx, this);
-      drawPlayerOverlay(ctx, this); // dash charges + reach at Nemu's feet
-      ctx.restore();
-      this.fx.drawScreen(ctx, this);
       this.ui.drawHUD(ctx);
       drawStick(ctx);
     }

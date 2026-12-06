@@ -1,5 +1,8 @@
 // Performance probe: phone-portrait viewport, CPU throttled, forced heavy musou scene.
 // Usage: node tests/perf.mjs [seconds=6] [throttle=4] [quality=auto|high|mid|low]
+// Reports frame interval, update / draw JS time, per-section JS time of the WebGL renderer (src/render) and the
+// HUD overlay, and WebGL draw calls per frame. Headless Chromium renders WebGL with SwiftShader (software GL),
+// so absolute frame times are pessimistic; compare JS time and draw calls.
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -12,10 +15,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const seconds = Number(process.argv[2] || 6);
 const throttle = Number(process.argv[3] || 4);
 const quality = process.argv[4] || 'auto';
-const precise = !!process.env.PRECISE; // flush raster after each section to attribute raster cost
 const ablate = (process.env.ABLATE || '').split(',').filter(Boolean);
-const hook = !!process.env.HOOK; // emulate Game.resize() honouring fx.resolutionScale
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webp': 'image/webp' };
 const server = http.createServer((req, res) => {
   const p = path.join(root, decodeURIComponent(req.url.split('?')[0]).replace(/^\/$/, '/index.html'));
   if (!p.startsWith(root) || !fs.existsSync(p)) { res.writeHead(404); return res.end(); }
@@ -23,34 +24,34 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(p).pipe(res);
 });
 await new Promise((r) => server.listen(0, r));
-const url = `http://localhost:${server.address().port}/`;
+const url = `http://localhost:${server.address().port}/${process.env.QS || ''}`;
 
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
 const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e.stack || e)));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+page.on('console', (m) => { if (m.type() === 'error' && !/GL Driver Message/.test(m.text())) errors.push(m.text()); });
+// count WebGL draw calls
+await page.addInitScript(() => {
+  window.__dc = 0;
+  for (const C of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+    if (!C) continue;
+    for (const k of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) {
+      const f = C.prototype[k]; if (!f) continue;
+      C.prototype[k] = function (...a) { window.__dc++; return f.apply(this, a); };
+    }
+  }
+});
 const cdp = await context.newCDPSession(page);
 await page.goto(url);
-await page.waitForTimeout(600);
+await page.waitForFunction(() => !!window.__game?.renderer, null, { polling: 100, timeout: 20000 });
+await page.waitForTimeout(300);
 await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
 
-await page.evaluate(async ({ quality, precise, ablate, hook }) => {
+await page.evaluate(async ({ quality, ablate }) => {
   const g = window.__game;
   const { createEnemy } = await import('/src/enemies.js');
-  if (hook && g.fx.resolutionScale !== undefined) {
-    const orig = g.resize.bind(g);
-    g.resize = () => {
-      orig();
-      const k = g.fx.resolutionScale || 1;
-      if (k === 1) return;
-      g.canvas.width = Math.floor(g.canvas.width * k);
-      g.canvas.height = Math.floor(g.canvas.height * k);
-      g.dpr *= k;
-    };
-    g.resize();
-  }
   g.start();
   if (quality !== 'auto' && g.fx.setQuality) g.fx.setQuality(quality);
   // a pile of upgrades so the chain effects are active
@@ -76,30 +77,30 @@ await page.evaluate(async ({ quality, precise, ablate, hook }) => {
     g.combo.count = Math.max(g.combo.count, 60); g.combo.timer = 2;
   };
   // instrument
-  const T = (window.__perf = { frames: [], upd: [], drw: [], sec: {} });
+  const T = (window.__perf = { frames: [], upd: [], drw: [], dc: [], sec: {} });
   const wrap = (obj, name, key) => {
     const f = obj[name].bind(obj);
     if (ablate.includes(key)) { obj[name] = () => {}; return; }
-    obj[name] = (...a) => {
-      if (precise) g.ctx.getImageData(0, 0, 1, 1);
-      const t0 = performance.now(); const r = f(...a);
-      if (precise) g.ctx.getImageData(0, 0, 1, 1);
-      (T.sec[key] ||= []).push(performance.now() - t0); return r; };
+    obj[name] = (...a) => { const t0 = performance.now(); const r = f(...a); (T.sec[key] ||= []).push(performance.now() - t0); return r; };
   };
-  wrap(g.fx, 'drawBackground', 'bg'); wrap(g.fx, 'drawWorld', 'fxWorld'); wrap(g.fx, 'drawLighting', 'light');
-  wrap(g.fx, 'drawScreen', 'screen'); wrap(g.ui, 'drawHUD', 'hud'); wrap(g.player, 'draw', 'player');
+  const R = g.renderer;
+  wrap(R.bg, 'sync', 'bg'); wrap(R.enemies, 'sync', 'enemies'); wrap(R.pickups, 'sync', 'pickups'); wrap(R.fxWorld, 'sync', 'fxWorld');
+  wrap(R.light, 'sync', 'light'); wrap(R.threats, 'sync', 'threats'); wrap(R.playerFx, 'sync', 'playerFx'); wrap(R.renderer, 'render', 'glRender');
+  wrap(g.ui, 'drawHUD', 'hud');
   const fu = g.update.bind(g), fd = g.draw.bind(g);
   g.update = (dt) => { window.__heavy(); const t0 = performance.now(); fu(dt); T.upd.push(performance.now() - t0); };
-  g.draw = () => { const t0 = performance.now(); fd(); if (precise) g.ctx.getImageData(0, 0, 1, 1); T.drw.push(performance.now() - t0); };
+  g.draw = () => { const d0 = window.__dc; const t0 = performance.now(); fd(); T.drw.push(performance.now() - t0); T.dc.push(window.__dc - d0); };
   let last = 0;
   const loop = (now) => { if (last) T.frames.push(now - last); last = now; requestAnimationFrame(loop); };
   requestAnimationFrame(loop);
-}, { quality, precise, ablate, hook });
+}, { quality, ablate });
 
+// EVAL='js' : extra setup for experiments (e.g. hide a layer: EVAL='__game.renderer.bg.nebula.renderable=false')
+if (process.env.EVAL) await page.evaluate(process.env.EVAL);
 // keep moving so the world time flows (musou)
 const keys = ['KeyD', 'KeyS', 'KeyA', 'KeyW'];
 await page.waitForTimeout(1500); // warm-up
-await page.evaluate(() => { const T = window.__perf; T.frames.length = T.upd.length = T.drw.length = 0; T.sec = {}; });
+await page.evaluate(() => { const T = window.__perf; T.frames.length = T.upd.length = T.drw.length = T.dc.length = 0; T.sec = {}; });
 const t0 = Date.now(); let k = 0;
 while (Date.now() - t0 < seconds * 1000) {
   await page.keyboard.down(keys[k % 4]); await page.waitForTimeout(500); await page.keyboard.up(keys[k % 4]); k++;
@@ -108,7 +109,7 @@ const res = await page.evaluate(() => {
   const T = window.__perf, g = window.__game;
   const st = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); const avg = a.reduce((x, y) => x + y, 0) / a.length; return { avg: +avg.toFixed(2), p50: +s[s.length >> 1].toFixed(2), p95: +s[Math.floor(s.length * 0.95)].toFixed(2), n: a.length }; };
   const sec = {}; for (const k in T.sec) sec[k] = st(T.sec[k]).avg;
-  return { frame: st(T.frames), fps: +(1000 / st(T.frames).avg).toFixed(1), update: st(T.upd), draw: st(T.drw), sections: sec,
+  return { renderer: g.renderer.type, frame: st(T.frames), fps: +(1000 / st(T.frames).avg).toFixed(1), update: st(T.upd), draw: st(T.drw), drawCalls: st(T.dc), sections: sec,
     enemies: g.enemies.length, particles: g.fx.parts.length, lights: g.fx.lights.length, quality: g.fx.quality ?? null };
 });
 if (process.env.SHOT) {
