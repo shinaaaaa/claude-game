@@ -244,12 +244,68 @@ export function maxLightOf(run) {
 export function clampLight(run) { run.light = Math.max(1, Math.min(maxLightOf(run), run.light)); }
 export function healPct(run, pct) { const before = run.light; run.light += maxLightOf(run) * pct; clampLight(run); return Math.round(run.light - before); }
 
+// ---- しんかへの道 ------------------------------------------------------------------
+/**
+ * 持っているわざごとの「しんかへの道」：left = のこり手数（わざの残り段階 ＋ 相方がなければ 1）、
+ * next = 次の一歩になる強化（わざ +1、最大なら相方のおまもり。そろっていれば null）。
+ */
+export function evoPaths(run) {
+  const out = [];
+  for (const s of run.slots.weapon) {
+    const evo = EVO_OF[s.id];
+    if (!evo || s.evo) continue;
+    const max = getUpgrade(s.id).maxLevel, hasP = !!slotOf(run, evo.partner);
+    out.push({ slot: s, evo, left: Math.max(0, max - s.lv) + (hasP ? 0 : 1),
+      next: s.lv < max ? getUpgrade(s.id) : hasP ? null : getUpgrade(evo.partner) });
+  }
+  return out;
+}
+/**
+ * 報酬・お店に必ず 1 枚入れる「道の一歩」：いちばん進化に近い道の次の一歩（同点ならランダム）。
+ * わざをまだ持っていなければ、わざ（＝どれも進化の元）を 1 枚。どちらもなければ null。
+ */
+export function evoPathStep(run, exclude = []) {
+  // ためぎゅっ（止まって溜める）は作り直し予定：その道は保証しない（ふつうの重みでは出る）
+  const ps = evoPaths(run).filter((p) => p.next && !exclude.includes(p.next.id) && p.slot.id !== 'charge');
+  if (ps.length) {
+    const min = Math.min(...ps.map((p) => p.left));
+    const c = ps.filter((p) => p.left === min);
+    return c[Math.floor(Math.random() * c.length)].next;
+  }
+  return null;
+}
+
 // ---- 報酬・お店の候補 -------------------------------------------------------------
 /**
  * 永続ビルドの候補 n 個。しんかの準備ができていれば必ず 1 枚目に入れる。
- * opt.rare: きらきら寄り（強敵・お店）。opt.exclude: 除く id。
+ * しんかへの道（evoPathStep）の一歩も必ず 1 枚入る＝狙えば一夜で進化に届く。
+ * わざを持っていなければ、わざが必ず 1 枚入る。
+ * opt.rare: きらきら寄り（強敵・お店）。opt.exclude: 除く id。opt.noPath: 道の一歩を保証しない。
  */
 export function rollPerm(run, n = 3, opt = {}) {
+  const out = rollPermFree(run, n, opt);
+  if (opt.noPath) return out;
+  const fixed = out.filter((u) => u.rarity === 'evolution').length;
+  if (fixed >= n) return out;
+  const exclude = opt.exclude || [];
+  const step = evoPathStep(run, exclude);
+  const isStep = step ? (u) => u === step : run.slots.weapon.length === 0 ? (u) => kindOf(u) === 'weapon' : null;
+  if (!isStep || out.some(isStep)) return out;
+  let card = step;
+  if (!card) {
+    const lv = permLevels(run);
+    const ws = UPGRADES.filter((u) => u.rarity !== 'evolution' && kindOf(u) === 'weapon' && !lv[u.id] && !exclude.includes(u.id)
+      && u.id !== 'charge');   // ためぎゅっ（止まって溜める）は作り直し予定：保証の札にはしない
+    if (!ws.length) return out;
+    card = ws[weightedPick(ws, ws.map((u) => RARITY[u.rarity]?.weight ?? 5))];
+  }
+  // 進化の札は先頭のまま、残りのどこか 1 枚を入れかえる（足りなければ足す）
+  if (out.length < n) out.push(card);
+  else out[fixed + Math.floor(Math.random() * (n - fixed))] = card;
+  return out;
+}
+
+function rollPermFree(run, n, opt) {
   const out = [];
   if (!opt.noEvo) for (const evo of readyEvolutions(run)) if (out.length < n) out.push(evo);
   const lv = permLevels(run);
@@ -345,8 +401,9 @@ function gainRandom(run, f = () => true) {
   const cand = UPGRADES.filter((u) => u.rarity !== 'evolution' && f(u) && (lv[u.id] || 0) < u.maxLevel
     && (lv[u.id] || run.slots[kindOf(u)].length < SLOT_MAX));
   if (!cand.length) return null;
-  // もっているものを少し優先
-  const w = cand.map((u) => (lv[u.id] ? 2 : 1));
+  // もっているものを少し優先。しんかへの道の一歩（evoPathStep）はぐっと出やすく
+  const step = evoPathStep(run);
+  const w = cand.map((u) => (u === step ? 8 : lv[u.id] ? 2 : 1));
   const u = cand[weightedPick(cand, w)];
   takeUpgrade(run, u);
   return u;
@@ -354,7 +411,8 @@ function gainRandom(run, f = () => true) {
 function upgradeRandomOwned(run) {
   const owned = [...run.slots.weapon, ...run.slots.passive].filter((s) => s.lv < getUpgrade(s.id).maxLevel);
   if (!owned.length) return null;
-  const s = pickRandom(owned);
+  const step = evoPathStep(run);
+  const s = owned[weightedPick(owned, owned.map((x) => (x.id === step?.id ? 4 : 1)))];
   const u = getUpgrade(s.id);
   takeUpgrade(run, u);
   return u;
