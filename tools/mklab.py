@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""colab/nemu_lab.ipynb（ネム画像ラボ：ジョブ待ち受け型の Colab ワーカー）を生成します。
+"""ネム画像ラボ（ジョブ待ち受け型の Colab ワーカー）を生成します。1 つの正本から 2 つを書き出します。
 
-    python3 tools/mklab.py            # ノートブックを書き出す
-    python3 tools/mklab.py --check    # 書き出さずに検査だけ（各コードセルを構文チェック）
+    colab/nemu_lab.ipynb   … ブラウザの Colab で「すべてのセルを実行」して使うノートブック
+    colab/nemu_worker.py   … Colab CLI の `colab exec -f` で動かす、操作不要の版（tools/colab-wsl/run.sh が使う）
 
-ノートブックは手で編集せず、このファイルを直して再生成してください。
+    python3 tools/mklab.py            # 両方を書き出す
+    python3 tools/mklab.py --check    # 書き出さずに検査だけ（構文チェック＋書き出し済みファイルが最新か）
+
+どちらも手で編集せず、このファイルを直して再生成してください。
 """
 import ast, json, os, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "colab", "nemu_lab.ipynb")
+OUT_WORKER = os.path.join(ROOT, "colab", "nemu_worker.py")
+PIP_PKGS = ["diffusers", "transformers", "accelerate", "safetensors", "rembg[cpu]"]
 
 cells = []
 def md(s): cells.append({"cell_type": "markdown", "metadata": {}, "source": s.strip("\n")})
-def code(s): cells.append({"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": s.strip("\n")})
 
 md(r"""
 # ネム画像ラボ（放置で動く画像生成ワーカー）
@@ -35,6 +39,7 @@ md(r"""
   - シークレットへのアクセス許可を聞かれたら「アクセスを許可」を押してください。
 - GPU は無料の **T4** で動きます（L4 ならもっと速いです）。T4 ではメモリを節約する設定に自動で切り替わります。
 - 注文が来ない間もずっと待ち受けを続けます。止めたいときは、いちばん下のセルの ■ を押してください。
+- タブを開いておかずに Windows から自動で動かしたいときは、`tools/colab-wsl/README.md`（Colab CLI を使う方法）を見てください。
 
 ## 安全のための決まり
 - 注文に書けるのは生成の設定（モデル・プロンプト・サイズ・枚数など）だけで、コードは実行しません。
@@ -42,7 +47,11 @@ md(r"""
 - トークンは画面にもログにも表示しません。使い終わったら GitHub でトークンを削除しても大丈夫です。
 """)
 
-code(r'''
+# ---- コードの部品 --------------------------------------------------------------
+# C_* はノートブックと CLI 版の両方で使う部品、NB_* はノートブック専用、CLI_* は CLI 版専用です。
+# ノートブックのコードセルは 6 つ（設定／決まりごと／GitHub／準備／モデル／待ち受け）で、順番を変えないでください。
+
+C_CONFIG = r'''
 #@title 1. 設定（ふつうは変更不要）
 REPO = "shinaaaaa/claude-game"  #@param {type:"string"}
 BRANCH = "nemu-lab"  #@param {type:"string"}
@@ -54,12 +63,31 @@ HEARTBEAT_SEC = 300          # 待ち受け中に status/worker.json を更新�
 ATTN_SLICING_ON_LOW_VRAM = False  # T4 で最初から attention slicing を使うか（SDPA の方が速いので通常は OOM 時のみ）
 FALLBACK_MODELS = ["cagliostrolab/animagine-xl-3.1"]
 W = "/content/lab"           # nemu-lab ブランチの作業フォルダ
-WORKER_VERSION = 2
-''')
+WORKER_VERSION = 3
+HEADLESS = False             # colab/nemu_worker.py（Colab CLI で動かす版）では True
+'''
 
-code(r'''
+C_RULES = r'''
 #@title 2. 決まりごと（安全設定・注文の検査・状態ファイル）
-import json, os, re, glob, time, math, random, datetime, types
+import json, os, sys, re, glob, time, math, random, datetime, types
+
+# 終了コード（CLI 版で tools/colab-wsl/run.sh が見分ける）
+EXIT_STOPPED, EXIT_ERROR, EXIT_AUTH, EXIT_NO_GPU, EXIT_INTERRUPTED = 0, 1, 3, 4, 130
+RETRY_HINT = "自動で再試行します" if HEADLESS else "もう一度「すべてのセルを実行」してください"
+
+def fatal(msg, code=EXIT_ERROR):
+    """続けられないときに止める。ノートブックではメッセージを出して止め、CLI 版では終了コードで理由を伝える。"""
+    if HEADLESS:
+        print(msg, file=sys.stderr, flush=True)
+        raise SystemExit(code)
+    raise SystemExit(msg)
+
+PROGRESS = {"t": time.time(), "out": time.time(), "phase": "準備"}  # 生存確認用（最後に進んだ時刻・最後に表示した時刻）
+
+def progress(phase=None):
+    PROGRESS["t"] = time.time()
+    if phase:
+        PROGRESS["phase"] = phase
 
 def _canonical_safety():
     """安全設定の正本。生成のたびにここから読み直すので、注文ファイルや実行中の変数の書き換えでは弱められません。"""
@@ -256,9 +284,9 @@ def fmt_sec(s):
     return f"約{s:.0f}秒" if s < 90 else f"約{s / 60:.0f}分"
 
 print("安全設定:", SAFETY_NEG, "/", SAFETY_POS, "/", dict(LIMITS))
-''')
+'''
 
-code(r'''
+NB_TOKEN = r'''
 #@title 3. GitHub に接続（トークンはシークレット GITHUB_TOKEN から自動で読みます）
 import subprocess, shutil, getpass
 
@@ -275,7 +303,36 @@ def _get_token():
 
 TOKEN = _get_token()
 if not TOKEN:
-    raise SystemExit("トークンが空です。もう一度「すべてのセルを実行」してください。")
+    fatal("トークンが空です。もう一度「すべてのセルを実行」してください。", EXIT_AUTH)
+'''
+
+CLI_TOKEN = r'''
+# ---- GitHub に接続（トークンは VM に送られたファイルか環境変数から読み、読んだらファイルは消す）----
+import subprocess, shutil
+
+def _get_token():
+    path = os.environ.get("NEMU_TOKEN_FILE") or "/content/nemu_token"
+    t = ""
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                t = f.read().strip()
+        finally:
+            try: os.remove(path)  # ディスクには残さず、メモリ上だけで持つ
+            except OSError: pass
+    if not t:
+        t = os.environ.pop("NEMU_GITHUB_TOKEN", "").strip()
+    if t and not re.fullmatch(r"[A-Za-z0-9_]+", t):
+        fatal("トークンの形式が正しくありません（英数字と _ だけのはずです）。", EXIT_AUTH)
+    return t
+
+TOKEN = _get_token()
+if not TOKEN:
+    fatal("GitHub トークンが VM に届いていません（/content/nemu_token か NEMU_GITHUB_TOKEN）。", EXIT_AUTH)
+'''
+
+C_GIT = r'''
+import shutil, subprocess
 _GIT_ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", NEMU_GIT_TOKEN=TOKEN)
 # トークンは URL や .git/config に書かず、環境変数から git に渡す
 _CRED = '!f() { echo username=x-access-token; echo "password=$NEMU_GIT_TOKEN"; }; f'
@@ -343,27 +400,48 @@ def connect():
         except GitError as e:
             if _auth_problem(str(e)):
                 print(str(e)[:400])
-                raise SystemExit("GitHub に接続できません。トークンの期限・対象リポジトリ・Contents: Read and write 権限を確認してください。")
+                fatal("GitHub に接続できません。トークンの期限・対象リポジトリ・Contents: Read and write 権限を確認してください。", EXIT_AUTH)
             print(f"接続に失敗（{n}回目）。少し待って再試行します。")
             time.sleep(backoff_delay(n))
     else:
-        raise SystemExit("GitHub に接続できませんでした。少し時間をおいて、もう一度「すべてのセルを実行」してください。")
+        fatal(f"GitHub に接続できませんでした。少し時間をおいて、{RETRY_HINT}。")
     git("config", "user.name", "nemu-colab"); git("config", "user.email", "nemu-colab@users.noreply.github.com")
     return "接続しました"
 
 print(connect(), "→", git("log", "--oneline", "-1").strip())
-''')
+'''
 
-code(r'''
+NB_INSTALL = r'''
 #@title 4. 準備：ライブラリのインストールと GPU の確認（数分）
-!pip -q install -U diffusers transformers accelerate safetensors "rembg[cpu]" > /content/pip.log 2>&1 || tail -n 20 /content/pip.log
+!pip -q install -U PIP_PKGS > /content/pip.log 2>&1 || tail -n 20 /content/pip.log
+'''.replace("PIP_PKGS", " ".join(f'"{p}"' if "[" in p else p for p in PIP_PKGS))
+
+CLI_INSTALL = r'''
+# ---- 準備：ライブラリのインストール（静かに。ログは /content/pip.log）----
+def pip_install(pkgs, log="/content/pip.log"):
+    with open(log, "w") as f:
+        p = subprocess.Popen([sys.executable, "-m", "pip", "-q", "install", "-U", *pkgs],
+                             stdout=f, stderr=subprocess.STDOUT)
+        while p.poll() is None:
+            progress(); time.sleep(5)
+    if p.returncode:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            print("pip install に失敗しました:\n" + "".join(f.readlines()[-20:]), flush=True)
+
+if not SKIP_INSTALL:
+    print("ライブラリをインストールしています（数分）…", flush=True)
+    pip_install(PIP_PKGS)
+'''.replace("PIP_PKGS", repr(PIP_PKGS))
+
+C_GPU = r'''
 import gc, warnings, logging
 os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 warnings.filterwarnings("ignore")
 import torch
 if not torch.cuda.is_available():
-    raise SystemExit("GPU がありません。「ランタイム」→「ランタイムのタイプを変更」で T4 か L4 の GPU を選び、もう一度「すべてのセルを実行」してください。")
+    fatal("GPU が見つかりません。GPU 付きのセッションを作り直します。" if HEADLESS else
+          "GPU がありません。「ランタイム」→「ランタイムのタイプを変更」で T4 か L4 の GPU を選び、もう一度「すべてのセルを実行」してください。", EXIT_NO_GPU)
 import diffusers, transformers, huggingface_hub
 diffusers.utils.logging.set_verbosity_error(); transformers.utils.logging.set_verbosity_error()
 huggingface_hub.utils.disable_progress_bars()
@@ -371,9 +449,9 @@ GPU_NAME = torch.cuda.get_device_name(0)
 VRAM_GB = torch.cuda.get_device_properties(0).total_memory / 2**30
 LOW_VRAM = VRAM_GB < 20
 print(f"GPU: {GPU_NAME}（{VRAM_GB:.0f} GB）／ 省メモリ設定: {'あり' if LOW_VRAM else 'なし'} ／ SDPA: {hasattr(torch.nn.functional, 'scaled_dot_product_attention')}")
-''')
+'''
 
-code(r'''
+C_MODEL = r'''
 #@title 5. モデルの読み込み（初回はダウンロードに数分）
 from diffusers import (StableDiffusionXLPipeline, StableDiffusionXLImg2ImgPipeline, AutoencoderKL,
                        EulerAncestralDiscreteScheduler, EulerDiscreteScheduler)
@@ -445,29 +523,35 @@ for _m in [DEFAULT_MODEL] + FALLBACK_MODELS:
         print(f"{_m} を読み込めませんでした: {str(e)[:300]}")
         free_memory()
 if pipe is None:
-    raise SystemExit("モデルを読み込めませんでした。もう一度「すべてのセルを実行」してください。")
-''')
+    fatal(f"モデルを読み込めませんでした。{RETRY_HINT}。")
+'''
 
-code(r'''
+C_WORKER = r'''
 #@title 6. 待ち受け（ここから先は放置で OK。止めるときは ■）
 import traceback
 from PIL import Image
-try:
-    from IPython.display import display, Pretty
-except ImportError:
-    display = None
+display = None
+if not HEADLESS:
+    try:
+        from IPython.display import display, Pretty
+    except ImportError:
+        pass
 
 class Line:
-    """1 行だけを書き換えて進み具合を表示する。"""
-    def __init__(self):
+    """進み具合の表示。ノートブックでは 1 行だけを書き換え、CLI 版ではときどき 1 行ずつ出す（ログに残るので控えめに）。"""
+    def __init__(self, every=None):
         self.h = display(Pretty(""), display_id=True) if display else None
+        self.every = every if every is not None else (120 if HEADLESS else 0.5)
         self.t = 0
     def __call__(self, text, force=True):
-        if not force and time.time() - self.t < 0.5:
+        progress()  # 表示を省いても「進んでいる」ことは記録する
+        if not force and time.time() - self.t < self.every:
             return
-        self.t = time.time()
+        self.t = PROGRESS["out"] = time.time()
         if self.h is not None:
             self.h.update(Pretty(text))
+        elif HEADLESS:
+            print(f"[{time.strftime('%H:%M:%S')}] {text}", flush=True)
         else:
             print("\r" + text, end="", flush=True)
 
@@ -475,6 +559,7 @@ LINE = Line()
 SPEED = SpeedMeter()
 STATUS_PATH = f"{W}/status/worker.json"
 STATUS = {"state": "starting", "started": now_iso(), "worker_version": WORKER_VERSION,
+          "runner": "colab-cli" if HEADLESS else "notebook",
           "gpu": GPU_NAME, "vram_gb": round(VRAM_GB, 1), "model": MODEL, "mem_level": MEM_LEVEL,
           "poll_sec": POLL_SEC, "queue": 0, "current_job": None,
           "jobs_done": 0, "jobs_failed": 0, "sec_per_image": None, "last_poll": None, "last_error": None}
@@ -560,6 +645,7 @@ def run_job(jid):
     except Exception: attempt = 1
     json.dump({"n": attempt, "at": now_iso()}, open(att_path, "w"))
     STATUS.update(state="working", current_job=jid)
+    progress(f"job {jid}")
     LINE(f"[job {jid}] 開始 ｜ 待ち {STATUS['queue']}件")
     heartbeat(push=True, msg=f"lab start {jid}")
     t0, meta, err = time.time(), None, None
@@ -603,13 +689,14 @@ def run_job(jid):
     try: os.remove(att_path)
     except OSError: pass
     STATUS.update(state="idle", current_job=None)
+    progress("待ち受け")
     ok = "完了" if meta["ok"] else "失敗（results/%s/error.txt）" % jid
     print(f"job {jid}: {ok} {meta['sec_total']:.0f}秒" + (f"（{len(meta['images'])}枚）" if meta["ok"] else ""))
     heartbeat(push=True, msg=f"lab result {jid}")
 
 def stop_runtime():
-    if not AUTO_DISCONNECT:
-        return
+    if HEADLESS or not AUTO_DISCONNECT:
+        return  # CLI 版では呼び出し元（run.sh）が colab stop で GPU を返却する
     try:
         from google.colab import runtime
         print("ランタイムを切断します。再開するときは、もう一度「すべてのセルを実行」してください。")
@@ -618,9 +705,10 @@ def stop_runtime():
         print("ランタイムの自動切断はできませんでした:", type(e).__name__)
 
 def worker_main():
+    """待ち受けを続ける。停止の指示で止まったら "stopped"、■（Ctrl+C）で止めたら "interrupted" を返す。"""
     STATUS.update(state="idle")
     heartbeat(push=True, msg="lab worker started")
-    print(f"待ち受け開始（{POLL_SEC}秒ごとに確認。止めるときは ■）")
+    print(f"待ち受け開始（{POLL_SEC}秒ごとに確認。止めるときは {'Ctrl+C' if HEADLESS else '■'}）", flush=True)
     last_beat, fails = time.time(), 0
     try:
         while True:
@@ -648,47 +736,184 @@ def worker_main():
             if time.time() - last_beat >= HEARTBEAT_SEC:
                 heartbeat(push=True); last_beat = time.time()
             LINE(f"待ち受け中 {time.strftime('%H:%M:%S')} ｜ 待ち 0件 ｜ 済 {STATUS['jobs_done']}件 ｜ "
-                 f"1枚{fmt_sec(SPEED.estimate(832, 1216, 28))}")
+                 f"1枚{fmt_sec(SPEED.estimate(832, 1216, 28))}", force=False)
             time.sleep(wait)
     except KeyboardInterrupt:
         STATUS.update(state="stopped-by-user", current_job=None)
         heartbeat(push=True, msg="lab worker stopped")
-        print("\n止めました。再開するときはこのセルをもう一度実行してください。")
-        return
+        print("\n止めました。" + ("" if HEADLESS else "再開するときはこのセルをもう一度実行してください。"))
+        return "interrupted"
     STATUS.update(state="stopped", current_job=None)
     heartbeat(push=True, msg="lab worker stopped")
     stop_runtime()
+    return "stopped"
+
+if not HEADLESS and not os.environ.get("NEMU_LAB_TEST"):
+    worker_main()
+'''
+
+CLI_HEADER = r'''
+#!/usr/bin/env python3
+"""ネム画像ラボ・CLI 版ワーカー（操作不要で動く版）。
+
+このファイルは tools/mklab.py が colab/nemu_lab.ipynb と同じ正本から生成します。直接編集しないでください。
+Colab CLI（https://github.com/googlecolab/google-colab-cli）で動かします。ふつうは tools/colab-wsl/run.sh が
+次の手順を自動で繰り返すので、手で打つ必要はありません:
+
+    colab new -s nemu --gpu T4
+    colab upload -s nemu ~/.config/nemu-lab/token /content/nemu_token
+    colab exec -s nemu --timeout 1200 -f colab/nemu_worker.py
+    colab stop -s nemu
+
+- GitHub トークンは /content/nemu_token（読み込んだらすぐ削除）か、環境変数 NEMU_GITHUB_TOKEN から読みます。
+  画面にもログにも表示しません。
+- 設定は環境変数 NEMU_REPO / NEMU_BRANCH / NEMU_MODEL / NEMU_POLL_SEC で上書きできます。
+- 終了コード: 0 = 停止の指示（control.json）で止まった / 3 = トークンの問題 / 4 = GPU が無い / 1 = そのほかのエラー
+- colab exec は一定時間なにも出力が無いと打ち切るので、待ち受け中も約 50 秒ごとに短い 1 行を出します。
+  本体が 30 分以上まったく進まないときはその 1 行も止め、打ち切り → 作り直しにつなげます。
+"""
+'''
+
+CLI_CONFIG = r'''
+# ---- CLI 版の設定（環境変数で上書きできます）----
+import os, re
+HEADLESS = True
+AUTO_DISCONNECT = False      # GPU の返却は run.sh が colab stop で行う
+
+def _env(name, default, pattern):
+    v = os.environ.get(name, "").strip()
+    if not v:
+        return default
+    if ".." in v or not re.fullmatch(pattern, v):
+        raise SystemExit(f"環境変数 {name} の値が正しくありません")
+    return v
+
+REPO = _env("NEMU_REPO", REPO, r"[\w.-]+/[\w.-]+")
+BRANCH = _env("NEMU_BRANCH", BRANCH, r"[\w./-]+")
+DEFAULT_MODEL = _env("NEMU_MODEL", DEFAULT_MODEL, r"[\w.-]+/[\w.-]+|hf:[\w.-]+/[\w.-]+/[\w./-]+\.safetensors")
+POLL_SEC = max(5, int(_env("NEMU_POLL_SEC", str(POLL_SEC), r"\d{1,4}")))
+W = _env("NEMU_WORKDIR", W, r"/[\w./-]+")
+HEARTBEAT_PRINT_SEC = int(_env("NEMU_HEARTBEAT_PRINT_SEC", "50", r"\d{1,4}"))  # 無出力がこれより続いたら「稼働中」を 1 行出す
+STALL_SEC = int(_env("NEMU_STALL_SEC", str(30 * 60), r"\d{1,6}"))  # 本体がこれ以上進まなければその 1 行も止める（colab exec のタイムアウトで作り直してもらう）
+SKIP_INSTALL = os.environ.get("NEMU_SKIP_INSTALL") == "1"  # ライブラリが入っている環境（手元での試験など）では pip を省く
+'''
+
+CLI_WATCHDOG = r'''
+# ---- 生存表示（colab exec の無出力タイムアウト対策）----
+import threading
+_HB_STOP = threading.Event()
+
+def _heartbeat_printer():
+    tick = max(0.2, min(5.0, HEARTBEAT_PRINT_SEC / 2, STALL_SEC / 2))
+    while not _HB_STOP.wait(tick):
+        now = time.time()
+        if now - PROGRESS["t"] > STALL_SEC:
+            continue  # 本体が止まっている：黙って、colab exec のタイムアウト → 作り直しに任せる
+        if now - PROGRESS["out"] >= HEARTBEAT_PRINT_SEC:
+            PROGRESS["out"] = now
+            print(f"[{time.strftime('%H:%M:%S')}] 稼働中（{PROGRESS['phase']}）", flush=True)
 
 if not os.environ.get("NEMU_LAB_TEST"):
-    worker_main()
-''')
+    threading.Thread(target=_heartbeat_printer, name="nemu-heartbeat", daemon=True).start()
+'''
+
+CLI_MAIN = r'''
+# ---- 実行 ----
+def headless_main():
+    try:
+        why = worker_main()
+    except Exception:
+        print("ワーカーが止まりました:\n" + mask_secret(traceback.format_exc()[-3000:], [TOKEN]), file=sys.stderr, flush=True)
+        raise SystemExit(EXIT_ERROR)
+    finally:
+        _HB_STOP.set()
+    raise SystemExit(EXIT_INTERRUPTED if why == "interrupted" else EXIT_STOPPED)
+
+if not os.environ.get("NEMU_LAB_TEST"):
+    headless_main()
+'''
 
 
-def check(nb_cells):
-    """各コードセルが Python として構文的に正しいか（! で始まるシェル行は除く）。"""
+def _phase(name):
+    return f'progress("{name}")'
+
+
+def _join(*parts):
+    return "\n\n".join(p.strip("\n") for p in parts if p.strip()) + "\n"
+
+
+def notebook_cells():
+    out = list(cells)  # 説明（markdown）
+    for src in (C_CONFIG, C_RULES, _join(NB_TOKEN, C_GIT).replace("\n\n_GIT_ENV", "\n_GIT_ENV", 1),
+                _join(NB_INSTALL, C_GPU).replace("\n\nimport gc", "\nimport gc", 1), C_MODEL, C_WORKER):
+        out.append({"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": src.strip("\n")})
+    return out
+
+
+def cli_parts():
+    """CLI 版ワーカーを作る部品の一覧（テストでも使う）。"""
+    return [("header", CLI_HEADER), ("config", C_CONFIG), ("cli_config", CLI_CONFIG), ("rules", C_RULES),
+            ("watchdog", CLI_WATCHDOG), ("token", _phase("GitHub に接続") + "\n" + CLI_TOKEN), ("git", C_GIT),
+            ("install", _phase("ライブラリのインストール") + "\n" + CLI_INSTALL), ("gpu", _phase("GPU の確認") + "\n" + C_GPU),
+            ("model", _phase("モデルの読み込み") + "\n" + C_MODEL), ("worker", _phase("待ち受け") + "\n" + C_WORKER),
+            ("main", CLI_MAIN)]
+
+
+def build_worker():
+    return _join(*(src for _, src in cli_parts()))
+
+
+def check(nb_cells, worker_src):
+    """各コードセルと CLI 版が Python として構文的に正しいか（! で始まるシェル行は除く）。"""
     for i, c in enumerate(nb_cells):
         if c["cell_type"] == "code":
             src = c["source"] if isinstance(c["source"], str) else "".join(c["source"])
             src = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith(("!", "%")))
             compile(ast.parse(src), f"<cell {i}>", "exec")
+    compile(ast.parse(worker_src), "<nemu_worker.py>", "exec")
+    # CLI 版は対話なしで動くこと（シークレット・入力欄・! のシェル行を使わない）
+    for bad in ("userdata", "getpass", "\n!"):
+        assert bad not in worker_src, f"CLI 版に {bad!r} が入っています"
 
 
 def build():
-    check(cells)
-    out_cells = [dict(c, source=c["source"].splitlines(keepends=True)) for c in cells]
-    return {"cells": out_cells,
-            "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
-                         "kernelspec": {"name": "python3", "display_name": "Python 3"},
-                         "language_info": {"name": "python"}},
-            "nbformat": 4, "nbformat_minor": 0}
+    nb_cells = notebook_cells()
+    worker = build_worker()
+    check(nb_cells, worker)
+    out_cells = [dict(c, source=c["source"].splitlines(keepends=True)) for c in nb_cells]
+    nb = {"cells": out_cells,
+          "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
+                       "kernelspec": {"name": "python3", "display_name": "Python 3"},
+                       "language_info": {"name": "python"}},
+          "nbformat": 4, "nbformat_minor": 0}
+    return nb, worker
+
+
+def _nb_text(nb):
+    return json.dumps(nb, ensure_ascii=False, indent=1) + "\n"
 
 
 if __name__ == "__main__":
-    nb = build()
-    if "--check" not in sys.argv:
-        with open(OUT, "w", encoding="utf-8") as f:
-            json.dump(nb, f, ensure_ascii=False, indent=1)
-            f.write("\n")
-        print("wrote", os.path.relpath(OUT, ROOT))
-    else:
+    nb, worker = build()
+    outputs = {OUT: _nb_text(nb), OUT_WORKER: worker}
+    if "--check" in sys.argv:
+        stale = []
+        for path, text in outputs.items():
+            try:
+                with open(path, encoding="utf-8") as f:
+                    if f.read() != text:
+                        stale.append(path)
+            except FileNotFoundError:
+                stale.append(path)
+        if stale:
+            print("古いままです（python3 tools/mklab.py で再生成してください）:",
+                  ", ".join(os.path.relpath(p, ROOT) for p in stale))
+            sys.exit(1)
         print("ok")
+    else:
+        for path, text in outputs.items():
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            if path == OUT_WORKER:
+                os.chmod(path, 0o755)
+            print("wrote", os.path.relpath(path, ROOT))

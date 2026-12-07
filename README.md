@@ -56,6 +56,8 @@ Claude が `nemu-lab` ブランチに生成の注文（`jobs/*.json`）を置き
 - 露骨な表現・子どもに見える絵を避ける指定と枚数・サイズの上限は、注文の内容に関係なく常に適用されます。
 
 ゲームは `assets/nemu/manifest.json` に画像が登録されていればそれを使い、無ければプログラム描画の立ち絵を使います。
+**Windows から放置運転（ブラウザ不要）**: WSL と Colab CLI で GPU の確保からトークン入力まで自動化できます → [tools/colab-wsl/README.md](tools/colab-wsl/README.md)
+
 旧版の `colab/nemu_portraits.ipynb`（上から実行すると7表情の立ち絵を `nemu-art` ブランチにプッシュ）も残してあります。
 
 ## ライセンス

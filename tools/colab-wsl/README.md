@@ -1,0 +1,98 @@
+# Windows（WSL）から画像ラボを放置運転する
+
+Windows の WSL（Ubuntu）から、Google 公式の [Colab CLI](https://github.com/googlecolab/google-colab-cli) で
+Colab の GPU を確保し、画像ラボのワーカー（`colab/nemu_worker.py`）を動かし続けます。
+ブラウザのタブを開いておく必要はありません。GitHub トークンの入力と GPU の確保も自動で行います。
+
+- 途中で落ちても（VM の時間切れ・接続切れなど）、自動で GPU を確保し直して再開します。
+- Claude から停止の指示（`control.json`）が来たら自分で止まり、GPU を返却します。
+- 使うのはあなたの Colab のコンピューティング ユニットです。Colab の利用規約が適用されます。
+
+## 最初の一回だけ
+
+### 1. WSL（Ubuntu）を入れる
+PowerShell を **管理者として実行** して:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+再起動後に「Ubuntu」を開き、ユーザー名とパスワードを決めます（パスワードは入力しても表示されません）。
+
+### 2. リポジトリを取ってくる
+Ubuntu の画面で:
+
+```bash
+sudo apt update && sudo apt install -y git curl
+git clone https://github.com/shinaaaaa/claude-game.git
+cd claude-game
+```
+
+### 3. GitHub トークンを作る
+GitHub →「Settings」→「Developer settings」→「Personal access tokens」→「Fine-grained tokens」→「Generate new token」
+
+- Repository access: **Only select repositories** → `claude-game`
+- Permissions → Repository permissions → **Contents: Read and write**
+- 有効期限は好みで（切れたら「トークンを入れ直す」を参照）
+
+できたトークン（`github_pat_…`）をコピーしておきます。
+
+### 4. セットアップを実行
+
+```bash
+./tools/colab-wsl/run.sh setup
+```
+
+順番に次のことをします。
+
+1. Colab CLI を入れる（自動）
+2. Google にログイン: URL が表示されるので、Windows のブラウザで開いて許可し、表示されたコードを Ubuntu の画面に貼り付けて Enter
+3. GitHub トークンの登録: コピーしたトークンを貼り付けて Enter（画面には表示されません）
+
+ログイン情報とトークンは自分のユーザーだけが読めるファイルに保存されます
+（`~/.local/share/python_keyring/` と `~/.config/nemu-lab/token`）。
+
+## 毎回の使い方
+
+```bash
+cd ~/claude-game
+git pull
+./tools/colab-wsl/run.sh
+```
+
+あとは放置で大丈夫です。Ubuntu の画面は開いたままにしておきます（閉じると止まります）。
+
+| やりたいこと | コマンド |
+| --- | --- |
+| 止める（GPU を返却） | 画面で `Ctrl+C`、または別の画面で `./tools/colab-wsl/run.sh stop` |
+| 状態とログを見る | `./tools/colab-wsl/run.sh status` |
+| ログを流し見する | `tail -f ~/.local/state/nemu-lab/run.log` |
+| トークンを入れ直す | `./tools/colab-wsl/run.sh token` |
+| L4 を使う（だめなら T4） | `NEMU_GPU=L4 ./tools/colab-wsl/run.sh` |
+
+### 画面を閉じても動かしたいとき
+
+```bash
+nohup ./tools/colab-wsl/run.sh >/dev/null 2>&1 &
+```
+
+止めるときは `./tools/colab-wsl/run.sh stop` です。
+WSL は Windows を再起動するか `wsl --shutdown` で止まります。
+
+### Windows の起動時に自動で始めたいとき（任意）
+「タスク スケジューラ」→「基本タスクの作成」→ トリガー「ログオン時」→ 操作「プログラムの開始」:
+
+- プログラム: `wsl.exe`
+- 引数: `-d Ubuntu-24.04 -- bash -lc "cd ~/claude-game && git pull -q; ./tools/colab-wsl/run.sh"`
+
+## 困ったとき
+
+| 症状 | 対処 |
+| --- | --- |
+| `colab: command not found` | 一度 Ubuntu を閉じて開き直すか、`./tools/colab-wsl/run.sh setup` をもう一度 |
+| 毎回 Google ログインを求められる | `./tools/colab-wsl/run.sh setup` をもう一度（ログイン情報の保存先を設定し直します） |
+| 「GitHub トークンが使えません」で止まった | 期限切れか権限不足です。トークンを作り直して `./tools/colab-wsl/run.sh token` |
+| 「GPU を確保できませんでした」が続く | Colab 側の混雑かユニット切れです。自動で間隔をあけて再試行します（最大 10 分おき） |
+| 何も起きていない気がする | `./tools/colab-wsl/run.sh status` でログの末尾を確認。リポジトリの `nemu-lab` ブランチの `status/worker.json` にも状態が出ます |
+
+動作確認だけしたいときは `NEMU_DRY_RUN=1 ./tools/colab-wsl/run.sh` で、Colab を使わずに流れだけ確かめられます。
