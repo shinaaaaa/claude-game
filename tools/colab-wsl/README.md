@@ -4,10 +4,14 @@ Windows の WSL（Ubuntu）から、Google 公式の [Colab CLI](https://github.
 Colab の GPU を確保し、画像ラボのワーカー（`colab/nemu_worker.py`）を動かし続けます。
 ブラウザのタブを開いておく必要はありません。GitHub トークンの入力と GPU の確保も自動で行います。
 
-- 途中で落ちても（VM の時間切れ・接続切れなど）、自動で GPU を確保し直して再開します。
-- Claude から停止の指示（`control.json`）が来たら自分で止まり、GPU を返却します。
-- Claude から再起動の指示が来たら、GPU を返却 → 最新のワーカーを取得（`git pull`）→ 指定の GPU（L4 など）で作り直します。
-  ワーカーの更新や GPU の変更に、こちらの操作は要りません。
+- **GPU は一度確保したら手放しません。** ワーカーが落ちても、同じ GPU のままカーネルだけ再起動して再開します。
+  Colab 側の時間切れなどで本当に失われたときだけ、自動で確保し直します。
+- Claude から再起動の指示が来たら、最新のワーカーを取得（`git pull`）して同じ GPU で再開します。
+  別の GPU（L4 など）を頼まれたときは、**先に新しい方が取れた場合だけ**古い方を返します。取れなければ今のまま続けます。
+- Ubuntu の画面を閉じても・`Ctrl+C` で抜けても GPU は確保したままです。次に起動すると引き継ぎます。
+- GPU を返すのは `./tools/colab-wsl/run.sh stop` か、Claude からの停止の指示のときだけです。
+- 何をしたかは **作業録**（`~/.local/state/nemu-lab/worklog.txt`）に残ります。画像の注文の開始・完了、GPU の確保・切り替え、エラーなど。
+  全部の出力は `run.log` に残ります（調査用）。
 - 使うのはあなたの Colab のコンピューティング ユニットです。Colab の利用規約が適用されます。
 
 ## 最初の一回だけ
@@ -62,13 +66,15 @@ git pull
 ./tools/colab-wsl/run.sh
 ```
 
-あとは放置で大丈夫です。Ubuntu の画面は開いたままにしておきます（閉じると止まります）。
+あとは放置で大丈夫です。画面に作業録が流れます。
+画面を閉じるとスクリプトは終わりますが、GPU は確保したままなので、もう一度 `./tools/colab-wsl/run.sh` を起動すれば引き継いで再開します。
 
 | やりたいこと | コマンド |
 | --- | --- |
-| 止める（GPU を返却） | 画面で `Ctrl+C`、または別の画面で `./tools/colab-wsl/run.sh stop` |
-| 状態とログを見る | `./tools/colab-wsl/run.sh status` |
-| ログを流し見する | `tail -f ~/.local/state/nemu-lab/run.log` |
+| 止めて GPU を返却する | `./tools/colab-wsl/run.sh stop` |
+| 画面だけ閉じる（GPU は確保したまま） | `Ctrl+C` か、画面を閉じる |
+| 状態と作業録の末尾を見る | `./tools/colab-wsl/run.sh status` |
+| 作業録を流し見する | `./tools/colab-wsl/run.sh log`（`Ctrl+C` で抜けてもワーカーは止まりません） |
 | トークンを入れ直す | `./tools/colab-wsl/run.sh token` |
 | L4 を使う（だめなら T4） | `NEMU_GPU=L4 ./tools/colab-wsl/run.sh` |
 
@@ -95,7 +101,7 @@ WSL は Windows を再起動するか `wsl --shutdown` で止まります。
 | WSL の導入で `0x80370102` など（仮想化が無効） | 「Windows の機能の有効化または無効化」で「仮想マシン プラットフォーム」をオンにして再起動。だめなら BIOS で仮想化（Intel VT-x / AMD SVM）をオン |
 | `colab: command not found` | 一度 Ubuntu を閉じて開き直すか、`./tools/colab-wsl/run.sh setup` をもう一度 |
 | 毎回 Google ログインを求められる | `./tools/colab-wsl/run.sh setup` をもう一度（ログイン情報の保存先を設定し直します） |
-| 「GitHub トークンが使えません」で止まった | 期限切れか権限不足です。トークンを作り直して `./tools/colab-wsl/run.sh token` |
+| 「GitHub トークンが使えません」と出た | 期限切れか権限不足です。GPU は確保したまま待っているので、別の画面でトークンを作り直して `./tools/colab-wsl/run.sh token`。自動で再開します |
 | 「GPU を確保できませんでした」が続く | Colab 側の混雑かユニット切れです。自動で間隔をあけて再試行します（最大 10 分おき） |
 | 何も起きていない気がする | `./tools/colab-wsl/run.sh status` でログの末尾を確認。リポジトリの `nemu-lab` ブランチの `status/worker.json` にも状態が出ます |
 

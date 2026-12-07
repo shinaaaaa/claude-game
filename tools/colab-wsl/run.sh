@@ -2,27 +2,33 @@
 # ネム画像ラボを WSL（Ubuntu）から Colab CLI で動かし続けるスクリプト。
 #
 #   ./tools/colab-wsl/run.sh setup   # 初回だけ: CLI の導入・Google ログイン・GitHub トークン登録
-#   ./tools/colab-wsl/run.sh         # 起動（GPU 確保 → ワーカー実行 → 落ちたら自動で作り直し）
-#   ./tools/colab-wsl/run.sh stop    # 止める（GPU を返却）
-#   ./tools/colab-wsl/run.sh status  # いまの状態とログの末尾
+#   ./tools/colab-wsl/run.sh         # 起動（GPU 確保 → ワーカー実行。GPU はできるだけ手放さない）
+#   ./tools/colab-wsl/run.sh stop    # 止めて GPU を返却する
+#   ./tools/colab-wsl/run.sh status  # いまの状態と作業録の末尾
+#   ./tools/colab-wsl/run.sh log     # 作業録を流し見する（Ctrl+C で抜ける。ワーカーは止まりません）
 #   ./tools/colab-wsl/run.sh token   # GitHub トークンを入れ直す
 #
-# 環境変数: NEMU_GPU（既定 T4。L4 なら L4 → だめなら T4）、NEMU_SESSION（既定 nemu）、
-#           NEMU_EXEC_TIMEOUT（無出力で打ち切る秒数。既定 1200）、NEMU_DRY_RUN=1（colab を呼ばずに流れだけ確認）
+# GPU は一度確保したら、ワーカーが落ちても・再起動の指示が来ても・この画面を閉じても、確保したまま使い回します。
+# 返却するのは「run.sh stop」か、Claude からの停止の指示のときだけです。
+#
+# 環境変数: NEMU_GPU（既定 T4。L4 なら L4 → だめなら T4）、NEMU_EXEC_TIMEOUT（無出力で打ち切る秒数。既定 1200）、
+#           NEMU_DRY_RUN=1（colab を呼ばずに流れだけ確認）
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$HERE/../.." && pwd)"
+SELF="$REPO_DIR/tools/colab-wsl/run.sh"
 WORKER="$REPO_DIR/colab/nemu_worker.py"
-SESSION="${NEMU_SESSION:-nemu}"
-GPU="${NEMU_GPU:-T4}"
+WANT_GPU="${NEMU_GPU:-T4}"
 EXEC_TIMEOUT="${NEMU_EXEC_TIMEOUT:-1200}"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nemu-lab"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nemu-lab"
 TOKEN_FILE="$CONF_DIR/token"
-LOG="$STATE_DIR/run.log"
+LOG="$STATE_DIR/run.log"          # すべての出力（調査用）
+WORKLOG="$STATE_DIR/worklog.txt"  # 作業録（人が読む用）
 PIDFILE="$STATE_DIR/run.pid"
 STOPFILE="$STATE_DIR/stop"
+VMFILE="$STATE_DIR/vm"            # 確保中の VM:「セッション名 GPU 確保時刻」
 REMOTE_TOKEN="/content/nemu_token"
 
 # WSL には OS のキーリングが無いので、Colab CLI のログイン情報はファイル型キーリングに保存する
@@ -33,14 +39,32 @@ export PATH="$HOME/.local/bin:$PATH"
 mkdir -p "$CONF_DIR" "$STATE_DIR"
 chmod 700 "$CONF_DIR" 2>/dev/null || true
 
-log() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"; }
+# 作業録: 画面・run.log・worklog.txt の3か所に残す
+log() {
+  local line; line="$(date '+%F %T') $*"
+  printf '%s\n' "$line"
+  printf '%s\n' "$line" >>"$LOG"
+  printf '%s\n' "$line" >>"$WORKLOG"
+}
+
+rotate_logs() {
+  local f
+  for f in "$LOG" "$WORKLOG"; do
+    if [[ -f "$f" ]] && (( $(stat -c %s "$f") > 20000000 )); then mv -f "$f" "$f.1"; fi
+  done
+}
 
 colab_cmd() {
   if [[ "${NEMU_DRY_RUN:-0}" == 1 ]]; then
     echo "[dry-run] colab $*"
-    case "${1:-}" in exec) sleep 1
-      [[ "${NEMU_DRY_EXEC_RC:-1}" == 5 ]] && echo "NEMU_RESTART gpu=L4"
-      return "${NEMU_DRY_EXEC_RC:-1}";; esac
+    case "${1:-}" in
+      exec) sleep 1
+        echo "[job 001] 開始 ｜ 待ち 0件"; echo "job 001: 完了 12秒（4枚）"
+        [[ "${NEMU_DRY_EXEC_RC:-1}" == 5 ]] && echo "NEMU_RESTART gpu=${NEMU_DRY_RESTART_GPU:-}"
+        return "${NEMU_DRY_EXEC_RC:-1}" ;;
+      restart-kernel) [[ -e "$STATE_DIR/dry-lost" ]] && { rm -f "$STATE_DIR/dry-lost"; return 1; }; return 0 ;;
+      new) [[ "${5:-}" == "${NEMU_DRY_FAIL_GPU:-none}" ]] && return 1; return 0 ;;
+    esac
     return 0
   fi
   colab "$@"
@@ -49,7 +73,7 @@ colab_cmd() {
 need_cli() {
   if [[ "${NEMU_DRY_RUN:-0}" == 1 ]]; then return 0; fi
   if ! command -v colab >/dev/null 2>&1; then
-    echo "Colab CLI が入っていません。先に「$0 setup」を実行してください。" >&2
+    echo "Colab CLI が入っていません。先に「$SELF setup」を実行してください。" >&2
     exit 1
   fi
 }
@@ -60,7 +84,7 @@ save_token() {
   IFS= read -rs t; echo
   t="${t//[[:space:]]/}"
   if [[ ! "$t" =~ ^[A-Za-z0-9_]{20,}$ ]]; then
-    echo "トークンの形式が違うようです（github_pat_… か ghp_… のはず）。もう一度「$0 token」を実行してください。" >&2
+    echo "トークンの形式が違うようです（github_pat_… か ghp_… のはず）。もう一度「$SELF token」を実行してください。" >&2
     return 1
   fi
   (umask 077; printf '%s' "$t" > "$TOKEN_FILE")
@@ -79,7 +103,7 @@ cmd_setup() {
   echo
   echo "== 2/3 Google にログインします =="
   echo "URL が出たらブラウザで開いて許可し、表示されたコードをここに貼り付けてください。"
-  colab sessions || { echo "ログインに失敗しました。もう一度「$0 setup」を実行してください。" >&2; exit 1; }
+  colab sessions || { echo "ログインに失敗しました。もう一度「$SELF setup」を実行してください。" >&2; exit 1; }
   chmod -R go-rwx "${XDG_DATA_HOME:-$HOME/.local/share}/python_keyring" 2>/dev/null || true
   echo
   echo "== 3/3 GitHub トークンを登録します =="
@@ -90,100 +114,183 @@ cmd_setup() {
     save_token || exit 1
   fi
   echo
-  echo "準備完了です。「$0」で起動します（止めるときは「$0 stop」）。"
+  echo "準備完了です。「$SELF」で起動します（止めるときは「$SELF stop」）。"
+}
+
+# ---- VM（確保した GPU）の管理 ----
+VM_SESSION=""; VM_GPU=""
+load_vm() { if [[ -s "$VMFILE" ]]; then read -r VM_SESSION VM_GPU _ <"$VMFILE" || true; fi; }
+save_vm() { VM_SESSION="$1"; VM_GPU="$2"; printf '%s %s %s\n' "$1" "$2" "$(date '+%F_%T')" >"$VMFILE"; }
+forget_vm() { VM_SESSION=""; VM_GPU=""; rm -f "$VMFILE"; }
+
+vm_alive() {
+  # カーネルを再起動できれば VM は生きている（前回の処理の残りやメモリもここで片付く）
+  [[ -n "$VM_SESSION" ]] && colab_cmd restart-kernel -s "$VM_SESSION" </dev/null >>"$LOG" 2>&1
+}
+
+other_session() { [[ "${1:-}" == nemu ]] && echo nemu-b || echo nemu; }
+
+try_new() {  # try_new セッション名 GPU
+  log "GPU（$2）を確保しています…"
+  if colab_cmd new -s "$1" --gpu "$2" </dev/null >>"$LOG" 2>&1; then
+    log "GPU（$2）を確保しました。以後はできるだけ手放さずに使い回します。"
+    return 0
+  fi
+  colab_cmd stop -s "$1" </dev/null >>"$LOG" 2>&1 || true
+  log "$2 を確保できませんでした。"
+  return 1
 }
 
 provision() {
-  # 前回の残りがあれば片付けてから、GPU を確保する。L4 指定なら L4 → T4 の順に試す。
-  colab_cmd stop -s "$SESSION" </dev/null >>"$LOG" 2>&1 || true
-  local g
-  local gpus=("$GPU")
-  [[ "${GPU^^}" != T4 ]] && gpus+=(T4)
+  # 新しく確保する。指定が T4 以外なら、その GPU → T4 の順に試す。
+  local s g gpus=("$WANT_GPU")
+  [[ "${WANT_GPU^^}" != T4 ]] && gpus+=(T4)
+  s="$(other_session "$VM_SESSION")"
   for g in "${gpus[@]}"; do
-    log "GPU（$g）を確保しています…"
-    if colab_cmd new -s "$SESSION" --gpu "$g" </dev/null >>"$LOG" 2>&1; then
-      log "確保しました（$g）。"
-      return 0
-    fi
-    log "$g を確保できませんでした。"
+    if try_new "$s" "$g"; then save_vm "$s" "$g"; return 0; fi
   done
   return 1
 }
 
+release_vm() {
+  [[ -z "$VM_SESSION" ]] && return 0
+  log "GPU（$VM_GPU）を返却しています…"
+  colab_cmd stop -s "$VM_SESSION" </dev/null >>"$LOG" 2>&1 || true
+  forget_vm
+  log "返却しました。"
+}
+
+switch_gpu() {
+  # 別の GPU を頼まれたとき: 先に新しい方を確保できた場合だけ、古い方を返す（取れなければ今のまま続ける）
+  local want="$1" old_s="$VM_SESSION" old_g="$VM_GPU" s
+  s="$(other_session "$VM_SESSION")"
+  if try_new "$s" "$want"; then
+    colab_cmd stop -s "$old_s" </dev/null >>"$LOG" 2>&1 || true
+    save_vm "$s" "$want"
+    log "GPU を $old_g → $want に切り替えました。"
+  else
+    log "$want が取れなかったので、今の GPU（$old_g）のまま続けます。"
+  fi
+}
+
 update_repo() {
-  # Claude が直したワーカーを次の起動から使えるように、手元のリポジトリを最新にする（失敗しても続ける）
+  # Claude が直したワーカーを次の実行から使えるように、手元のリポジトリを最新にする（失敗しても続ける）
   [[ "${NEMU_DRY_RUN:-0}" == 1 || "${NEMU_NO_PULL:-0}" == 1 ]] && return 0
+  local before after
+  before="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)"
   if git -C "$REPO_DIR" pull --ff-only -q </dev/null >>"$LOG" 2>&1; then
-    log "リポジトリを最新にしました（$(git -C "$REPO_DIR" log --oneline -1 | cut -c1-60)）。"
+    after="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)"
+    [[ "$before" != "$after" ]] && log "ワーカーを最新版に更新しました（$(git -C "$REPO_DIR" log --oneline -1 | cut -c1-60)）。"
   else
     log "リポジトリの更新に失敗しました（手元の版で続けます）。"
   fi
 }
 
-run_once() {
-  update_repo
-  provision || return 10
-  if ! colab_cmd upload -s "$SESSION" "$TOKEN_FILE" "$REMOTE_TOKEN" </dev/null >>"$LOG" 2>&1; then
+# ワーカーの出力: すべて run.log へ。作業録と画面には要点だけ。
+WORKLOG_RE='^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗'
+filter_output() {
+  local line ts
+  while IFS= read -r line; do
+    line="${line//$'\r'/}"
+    ts="$(date '+%F %T')"
+    printf '%s | %s\n' "$ts" "$line" >>"$LOG"
+    if [[ "$line" =~ $WORKLOG_RE ]]; then
+      printf '%s   %s\n' "$ts" "$line" | tee -a "$WORKLOG"
+    fi
+  done
+}
+
+run_worker() {
+  if ! colab_cmd upload -s "$VM_SESSION" "$TOKEN_FILE" "$REMOTE_TOKEN" </dev/null >>"$LOG" 2>&1; then
     log "トークンを VM に送れませんでした。"
     return 11
   fi
-  log "ワーカーを起動します（ここからは自動で動きます）。"
-  colab_cmd exec -s "$SESSION" --timeout "$EXEC_TIMEOUT" -f "$WORKER" </dev/null 2>&1 \
-    | while IFS= read -r line; do printf '%s %s\n' "$(date '+%T')" "$line"; done >>"$LOG"
+  log "ワーカーを起動します（GPU $VM_GPU）。"
+  colab_cmd exec -s "$VM_SESSION" --timeout "$EXEC_TIMEOUT" -f "$WORKER" </dev/null 2>&1 | filter_output
   return "${PIPESTATUS[0]}"
 }
 
-cleanup() {
-  log "停止します。GPU を返却しています…"
-  colab_cmd stop -s "$SESSION" </dev/null >>"$LOG" 2>&1 || true
+wait_token_change() {
+  local before; before="$(stat -c %Y "$TOKEN_FILE" 2>/dev/null || echo 0)"
+  log "GitHub トークンが使えません（期限切れ・権限不足）。別の画面で「$SELF token」を実行してください。GPU は確保したまま待ちます。"
+  while [[ ! -e "$STOPFILE" ]] && [[ "$(stat -c %Y "$TOKEN_FILE" 2>/dev/null || echo 0)" == "$before" ]]; do sleep 5; done
+  [[ -e "$STOPFILE" ]] || log "新しいトークンを受け取りました。再開します。"
+}
+
+nap() {  # 停止の指示が来たらすぐ起きる sleep
+  local n=0
+  while (( n < $1 )) && [[ ! -e "$STOPFILE" ]]; do sleep 5; n=$((n + 5)); done
+}
+
+on_signal() {
+  if [[ -e "$STOPFILE" ]]; then
+    release_vm
+    log "=== 停止しました ==="
+  else
+    log "=== この画面のスクリプトを終了します。GPU（$VM_GPU）は確保したままです。次に「$SELF」を起動すると引き継ぎます（返却は「$SELF stop」）。==="
+  fi
   rm -f "$PIDFILE"
-  log "停止しました。"
+  exit 130
 }
 
 cmd_run() {
   need_cli
-  if [[ ! -s "$TOKEN_FILE" ]]; then
-    echo "GitHub トークンが未登録です。先に「$0 setup」を実行してください。" >&2
-    exit 1
-  fi
-  if [[ ! -f "$WORKER" ]]; then
-    echo "$WORKER が見つかりません。リポジトリを最新にしてください（git pull）。" >&2
-    exit 1
-  fi
+  [[ -s "$TOKEN_FILE" ]] || { echo "GitHub トークンが未登録です。先に「$SELF setup」を実行してください。" >&2; exit 1; }
+  [[ -f "$WORKER" ]] || { echo "$WORKER が見つかりません。リポジトリを最新にしてください（git pull）。" >&2; exit 1; }
   if [[ -s "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-    echo "すでに動いています（PID $(cat "$PIDFILE")）。止めるときは「$0 stop」。" >&2
+    echo "すでに動いています（PID $(cat "$PIDFILE")）。様子を見るには「$SELF log」、止めるには「$SELF stop」。" >&2
     exit 1
   fi
-  echo $$ > "$PIDFILE"
+  echo $$ >"$PIDFILE"
   rm -f "$STOPFILE"
-  trap 'cleanup; exit 130' INT TERM
-  log "=== 起動（セッション $SESSION / GPU $GPU）。ログ: $LOG ==="
+  rotate_logs
+  trap on_signal INT TERM HUP
+  log "=== 起動（希望 GPU $WANT_GPU）。作業録: $WORKLOG ==="
 
-  local delay=30 rc started
+  load_vm
+  if [[ -n "$VM_SESSION" ]]; then
+    if vm_alive; then log "前回確保した GPU（$VM_GPU）を引き継ぎます。"
+    else log "前回の GPU（$VM_GPU）はもう使えませんでした。"; forget_vm; fi
+  fi
+
+  local delay=30 rc started fails=0 g
   while [[ ! -e "$STOPFILE" ]]; do
+    update_repo
+    if [[ -z "$VM_SESSION" ]]; then
+      if ! provision; then
+        log "${delay} 秒後にもう一度確保を試みます。"
+        nap "$delay"; delay=$(( delay * 2 > 600 ? 600 : delay * 2 )); continue
+      fi
+      delay=30
+    elif (( fails > 0 )) && ! vm_alive; then
+      log "GPU（$VM_GPU）との接続が切れました（Colab 側の時間切れなど）。確保し直します。"
+      forget_vm; continue
+    fi
+
     started=$(date +%s)
-    # バックグラウンドで動かして wait する（停止シグナルをすぐ受け取れるように）
-    run_once & wait $!; rc=$?
+    run_worker & wait $!; rc=$?
     [[ -e "$STOPFILE" ]] && break
     case $rc in
-      0)   log "停止の指示（control.json）で止まりました。"; break ;;
-      5)   g="$(grep -o 'NEMU_RESTART gpu=[A-Z0-9]*' "$LOG" | tail -n 1 | cut -d= -f2)"
-           [[ -n "$g" ]] && GPU="$g"
-           log "再起動の指示で作り直します（GPU $GPU）。"; delay=30; continue ;;
-      3)   log "GitHub トークンが使えません（期限切れ・権限不足）。「$0 token」で入れ直してから再起動してください。"; break ;;
-      10)  log "GPU を確保できませんでした。" ;;
+      0)  log "Claude から停止の指示が来ました。"; touch "$STOPFILE"; break ;;
+      3)  wait_token_change; fails=1; continue ;;
+      4)  log "この VM では GPU が使えませんでした。確保し直します。"; release_vm; continue ;;
+      5)  g="$(grep -o 'NEMU_RESTART gpu=[A-Z0-9]*' "$LOG" | tail -n 1 | cut -d= -f2)"
+          log "Claude から再起動の指示が来ました。"
+          if [[ -n "$g" && "$g" != "$VM_GPU" ]]; then WANT_GPU="$g"; switch_gpu "$g"; fi
+          fails=1; delay=30; continue ;;   # 同じ VM でカーネルだけ再起動して、最新のワーカーで再開
       130) log "ワーカーが中断されました。" ;;
-      *)   log "ワーカーが終了しました（コード $rc）。" ;;
+      *)  log "ワーカーが終了しました（コード $rc）。" ;;
     esac
-    # 長く動いたあとの終了（VM の時間切れなど）はすぐ作り直す。短時間で続けて落ちるときは間隔を広げる。
+    # 長く動いたあとの終了はすぐ再開。短時間で続けて落ちるときは間隔を広げる（GPU は確保したまま）。
     if (( $(date +%s) - started > 1800 )); then delay=30; fi
-    log "${delay} 秒後に作り直します。"
-    local waited=0
-    while (( waited < delay )) && [[ ! -e "$STOPFILE" ]]; do sleep 5; waited=$((waited + 5)); done
-    delay=$(( delay * 2 )); (( delay > 600 )) && delay=600
+    fails=$((fails + 1))
+    log "${delay} 秒後に、同じ GPU のままワーカーを再開します。"
+    nap "$delay"; delay=$(( delay * 2 > 600 ? 600 : delay * 2 ))
   done
-  trap - INT TERM
-  cleanup
+  trap - INT TERM HUP
+  release_vm
+  rm -f "$PIDFILE"
+  log "=== 停止しました ==="
 }
 
 cmd_stop() {
@@ -193,9 +300,10 @@ cmd_stop() {
     echo "停止を指示しました。数秒で GPU が返却されます。"
   else
     need_cli
-    colab_cmd stop -s "$SESSION" </dev/null >/dev/null 2>&1 || true
+    load_vm
+    release_vm >/dev/null
     rm -f "$PIDFILE"
-    echo "動いていませんでした（念のため GPU の返却だけ行いました）。"
+    echo "スクリプトは動いていませんでした（確保したままの GPU があれば返却しました）。"
   fi
 }
 
@@ -203,9 +311,11 @@ cmd_status() {
   if [[ -s "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     echo "稼働中（PID $(cat "$PIDFILE")）"
   else
-    echo "停止中"
+    echo "スクリプトは停止中"
   fi
-  [[ -f "$LOG" ]] && { echo "--- ログの末尾（$LOG）---"; tail -n 20 "$LOG"; }
+  load_vm
+  [[ -n "$VM_SESSION" ]] && echo "確保中の GPU: $VM_GPU（$(cut -d' ' -f3 "$VMFILE") から）"
+  [[ -f "$WORKLOG" ]] && { echo "--- 作業録の末尾（$WORKLOG）---"; tail -n 25 "$WORKLOG"; }
 }
 
 case "${1:-run}" in
@@ -213,7 +323,8 @@ case "${1:-run}" in
   setup)     cmd_setup ;;
   stop)      cmd_stop ;;
   status)    cmd_status ;;
+  log)       touch "$WORKLOG"; tail -n 40 -f "$WORKLOG" ;;
   token)     save_token ;;
-  -h|--help|help) sed -n '2,12p' "$0" ;;
-  *) echo "使い方: $0 [setup|run|stop|status|token]" >&2; exit 2 ;;
+  -h|--help|help) sed -n '2,16p' "$SELF" ;;
+  *) echo "使い方: $SELF [setup|run|stop|status|log|token]" >&2; exit 2 ;;
 esac
