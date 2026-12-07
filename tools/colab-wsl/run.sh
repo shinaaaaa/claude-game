@@ -11,7 +11,7 @@
 # GPU は一度確保したら、ワーカーが落ちても・再起動の指示が来ても・この画面を閉じても、確保したまま使い回します。
 # 返却するのは「run.sh stop」か、Claude からの停止の指示のときだけです。
 #
-# 環境変数: NEMU_GPU（既定 T4。L4 なら L4 → だめなら T4）、NEMU_EXEC_TIMEOUT（無出力で打ち切る秒数。既定 1200）、
+# 環境変数: NEMU_GPU（既定: 確保中の GPU、無ければ T4。L4 なら L4 → だめなら T4）、NEMU_EXEC_TIMEOUT（無出力で打ち切る秒数。既定 1200）、
 #           NEMU_DRY_RUN=1（colab を呼ばずに流れだけ確認）
 set -uo pipefail
 
@@ -20,7 +20,7 @@ REPO_DIR="$(cd "$HERE/../.." && pwd)"
 SELF="$REPO_DIR/tools/colab-wsl/run.sh"
 WORKER="$REPO_DIR/colab/nemu_worker.py"
 LAUNCHER="$REPO_DIR/colab/nemu_launch.py"
-WANT_GPU="${NEMU_GPU:-T4}"
+WANT_GPU="${NEMU_GPU:-}"   # 空なら: 引き継いだ GPU のまま、無ければ T4
 EXEC_TIMEOUT="${NEMU_EXEC_TIMEOUT:-1200}"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nemu-lab"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nemu-lab"
@@ -251,9 +251,9 @@ cmd_run() {
   rm -f "$STOPFILE"
   rotate_logs
   trap on_signal INT TERM HUP
-  log "=== 起動（希望 GPU $WANT_GPU）。作業録: $WORKLOG ==="
-
   load_vm
+  [[ -z "$WANT_GPU" ]] && WANT_GPU="${VM_GPU:-T4}"
+  log "=== 起動（希望 GPU $WANT_GPU）。作業録: $WORKLOG ==="
   if [[ -n "$VM_SESSION" ]]; then
     if vm_alive; then log "前回確保した GPU（$VM_GPU）を引き継ぎます。"
     else log "前回の GPU（$VM_GPU）はもう使えませんでした。"; forget_vm; fi
