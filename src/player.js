@@ -32,7 +32,16 @@ export const BASE_STATS = {
   landRadius: 84,        // 衝撃波の半径 px
   landDamage: 0.5,       // 衝撃波のダメージ（突進ダメージに対する倍率）
   landKnockback: 420,    // 押し返しの強さ（悪夢の mass で割る。ボスは押せない）
+  // 単体火力（強敵・ボス向け）
+  lance: 0,              // つらぬく一撃：突進の終わりに、いちばん大きな悪夢へ星の槍（0=無効）
+  lanceCount: 1,         // 槍の本数
+  charge: 0,             // ためぎゅっ：止まっている間に溜め、次の突進が強くなる（0=無効）
+  chargeRate: 0,         // 溜まる速さの加算（1 = 2倍）
+  chargeCrit: 0,         // 溜めきった突進は会心
+  bigDamage: 0,          // 強敵・ボスへのダメージ加算率
+  dmgTakenMul: 1,        // 受けるダメージ倍率（呪い「もろい夢」など）
 };
+export const CHARGE_TIME = 0.9; // ためぎゅっが溜まりきる実時間（秒）
 
 export class Player {
   constructor(x, y) {
@@ -56,6 +65,7 @@ export class Player {
     this.moving = false;
     this.w = null; // weapons.js の内部状態
     this.swipeCue = null;      // タッチのスワイプ突進の確認表示（drawPlayerOverlay）
+    this.chargeLevel = 0;      // ためぎゅっの溜め 0..1（止まっている間だけ、実時間で溜まる）
   }
 
   get lightRadius() {
@@ -118,6 +128,14 @@ export class Player {
       else if (mag === 0) this.facing = Math.cos(this.aimAngle) >= 0 ? 1 : -1;
     }
     this.activity = this.dashing ? 1 : clamp(mag, 0, 1);
+    // ためぎゅっ：止まっている（時間が止まっている）あいだ、まくらを溜める。動くと少しずつほどける
+    if (s.charge > 0 && !this.dashing) {
+      if (mag === 0) {
+        const before = this.chargeLevel;
+        this.chargeLevel = Math.min(1, this.chargeLevel + dt * (1 + (s.chargeRate || 0)) / CHARGE_TIME);
+        if (before < 1 && this.chargeLevel >= 1) { sfx(game, 'dashReady', 0.2); game.fx.addLight?.(this.x, this.y, 90, 0.3, '#ffd9e6'); }
+      } else this.chargeLevel = Math.max(0, this.chargeLevel - dt * 0.6);
+    }
 
     // タイマー
     this.invuln = Math.max(0, this.invuln - dt);
@@ -147,6 +165,7 @@ export class Player {
     if (this.invuln > 0 || this.dashing || this.dashGrace > 0 || this.light <= 0) return false;
     if (game.state !== 'playing') return false;
     const before = this.light / this.maxLight;
+    amount *= this.stats.dmgTakenMul ?? 1;
     this.light -= amount;
     this.invuln = 0.8;
     this.hurtTimer = 0.35;
@@ -198,8 +217,23 @@ export function drawPlayerOverlay(ctx, game) {
   ctx.lineCap = 'round';
   drawReach(ctx, p, game, touch);
   drawChargePips(ctx, p, game, touch);
+  if (p.chargeLevel > 0.02) drawHoldCharge(ctx, p, game);
   if (p.swipeCue) drawSwipeCue(ctx, p, game);
   ctx.restore();
+}
+
+/** ためぎゅっ：足元を囲む淡い桃色の輪が、溜まるほど閉じていく。溜めきると脈打つ */
+function drawHoldCharge(ctx, p, game) {
+  const k = p.chargeLevel, full = k >= 1, t = game.realTime || 0;
+  const R = 30 + (full ? Math.sin(t * 10) * 2 : 0);
+  ctx.lineWidth = full ? 3.5 : 2.5;
+  ctx.strokeStyle = `rgba(${PINK},${full ? 0.95 : 0.55 + 0.3 * k})`;
+  ctx.beginPath(); ctx.arc(p.x, p.y, R, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke();
+  if (full) {
+    ctx.strokeStyle = `rgba(${GOLD},${0.35 + 0.25 * Math.sin(t * 10)})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(p.x, p.y, R + 6, 0, TAU); ctx.stroke();
+  }
 }
 
 const SWIPE_CUE = 0.38;   // スワイプの確認表示の長さ（実時間秒）

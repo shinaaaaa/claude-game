@@ -1,5 +1,6 @@
 // 記録の保存（localStorage）。プライベートモード等で使えなくても落ちないようにする。
 const KEY = 'nemu-stardust-save';
+const RUN_KEY = 'nemu-stardust-run';   // 進行中のラン（マスの合間で中断・再開）
 const VERSION = 1;
 
 /** おもいで（ギャラリー）：表情ごとの解放条件 */
@@ -68,8 +69,10 @@ export function hasUnseen() {
  */
 export function recordRun(game, victory) {
   const d = loadSave();
-  const s = game.stats || {};
-  const time = game.time || 0, kills = s.kills || 0, combo = s.maxCombo || 0;
+  // ラン（一夜）なら一夜ぶんの合計、そうでなければ 1 戦ぶん
+  const rs = game.run?.stats;
+  const s = rs ? { kills: rs.kills, maxCombo: rs.maxCombo, level: rs.maxLevel, bossSpawned: game.stats?.bossSpawned || rs.bossSeen } : (game.stats || {});
+  const time = rs ? rs.time : (game.time || 0), kills = s.kills || 0, combo = s.maxCombo || 0;
   const prev = { bestTime: d.bestTime, bestKills: d.bestKills, bestCombo: d.bestCombo, runs: d.runs, victories: d.victories };
   const hadPlayed = d.runs > 0;
   // 初回プレイは「記録更新」扱いにしない（何でも NEW になってしまうので）
@@ -103,3 +106,8 @@ export function recordRun(game, victory) {
     time, kills, combo, runs: d.runs,
   };
 }
+
+// ---- 進行中のラン（src/run.js の run をそのまま JSON で） -----------------------------
+export function saveRunData(text) { try { storage()?.setItem(RUN_KEY, text); } catch { /* noop */ } }
+export function loadRunData() { try { return storage()?.getItem(RUN_KEY) || null; } catch { return null; } }
+export function clearRunData() { try { storage()?.removeItem(RUN_KEY); } catch { /* noop */ } }

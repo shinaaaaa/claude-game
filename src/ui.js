@@ -5,9 +5,13 @@ import { drawNemuPortrait, drawNemuFramed, LINES, portraitArt } from './characte
 import { loadSave, MEMORIES, markSeen, hasUnseen } from './save.js';
 import { RARITY, getUpgrade } from './upgrades.js';
 import { input } from './input.js';
+import { RunUI } from './runui.js';
+import * as RUN from './run.js';
 import { C, TAU, font, clamp, pick, easeOutCubic, easeOutBack, fmt, rr, starPath, softStar, sparkle, heartPath, wrapText, outlined,
   drawUpgradeIcon, hit, drawSpeaker } from './render/uiart.js';
 export { drawUpgradeIcon };
+
+const RUN_STATES = new Set(['map', 'reward', 'shop', 'rest', 'event']);
 
 // ---- UI ---------------------------------------------------------------------
 export class UI {
@@ -40,6 +44,75 @@ export class UI {
     // タイトル用の星と星屑
     this.stars = Array.from({ length: 170 }, () => ({ x: Math.random(), y: Math.random() * 0.85, s: Math.random() ** 2 * 2.2 + 0.4, p: Math.random() * TAU, sp: 0.6 + Math.random() * 2 }));
     this.dust = Array.from({ length: 46 }, () => this.newDust(true));
+    // ラン（一夜）の画面
+    this.runUI = new RunUI(this);
+    this.toasts = [];          // 画面上部の短いお知らせ {text, gold, t}
+    this.evoFx = null;         // しんかの演出 {u, t}
+    this.eventResult = null;   // イベントの結果の文
+    this.bannerInfo = null;    // HUD の帯 {title, sub}（ボス・強敵・クリア）
+    this.pauseBtns = {};
+    this.confirmNew = 0;
+  }
+
+  // ---- ランの通知（game.js から） -------------------------------------------------
+  /** HUD の帯（ボス出現・強敵出現・クリア） */
+  banner(title, sub = '', dur = 3.2) { this.bannerInfo = { title, sub }; this.bossBanner = dur; }
+  toast(text, gold = false) { this.toasts.push({ text, gold, t: 0 }); if (this.toasts.length > 3) this.toasts.shift(); }
+  onBattleStart(cfg) {
+    this.bubble = null; this.cut = null; this.lightShown = null; this.hadBoss = cfg.kind === 'elite'; this.newUp = null; this.prevCombo = 0;
+    this.say('nemu', pick(LINES?.start, 'ねむい…けど、がんばる…'), 'sleepy', 3);
+    if (cfg.kind === 'battle') this.banner(`${cfg.duration}秒 生きのびよう`, `${(cfg.floor ?? 0) + 1}階　夜の悪夢をはらいながら`, 2.4);
+  }
+  onEnterNode(node) { this.eventResult = null; void node; }
+  showEventResult(text) { this.eventResult = text; }
+  /** 永続ビルドが変わった：しんか・しんかの準備のお知らせ */
+  onPermChange(u, res) {
+    if (!res?.ok) return;
+    if (res.evolved) { this.evoFx = { u: res.evolved, t: 0 }; }
+    for (const e of res.newlyReady || []) this.toast(`しんかの じゅんびが できた！『${e.name}』`, true);
+  }
+  runAction(inp) { this.runUI.action(inp); }
+  drawPortraitAt(ctx, x, y, h, expr) { drawNemuPortrait(ctx, x, y, h, expr, this.t); }
+
+  /** お知らせと、しんかの演出（2D オーバーレイのいちばん上） */
+  drawToasts(ctx) {
+    const W = this.W;
+    this.toasts.forEach((o, i) => {
+      const a = clamp(o.t / 0.25, 0, 1) * clamp((3.2 - o.t) / 0.4, 0, 1);
+      if (a <= 0) return;
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.font = font(15, 900);
+      const w = Math.min(W - 24, ctx.measureText(o.text).width + 48), h = 38, x = W / 2 - w / 2, y = (this.portrait ? 132 : 70) + i * 46 - (1 - a) * 8;
+      ctx.shadowColor = o.gold ? 'rgba(255,217,138,0.9)' : 'rgba(180,160,255,0.6)'; ctx.shadowBlur = 16;
+      ctx.fillStyle = o.gold ? 'rgba(255,248,230,0.97)' : 'rgba(252,249,255,0.95)'; rr(ctx, x, y, w, h, h / 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = o.gold ? C.gold : C.lav; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = o.gold ? '#8a5a12' : C.ink; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(o.text, W / 2, y + h / 2 + 1, w - 24);
+      ctx.restore();
+    });
+    const E = this.evoFx;
+    if (E) {
+      const H = this.H, t = E.t;
+      const a = clamp(t / 0.2, 0, 1) * clamp((2.4 - t) / 0.5, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      const g = ctx.createRadialGradient(W / 2, H * 0.45, 10, W / 2, H * 0.45, Math.max(W, H) * 0.6);
+      g.addColorStop(0, 'rgba(255,240,200,0.75)'); g.addColorStop(0.4, 'rgba(255,217,138,0.35)'); g.addColorStop(1, 'rgba(40,30,80,0.6)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      for (let i = 0; i < 14; i++) {
+        const ang = i / 14 * TAU + t * 0.6, rad = 60 + easeOutCubic(t / 0.8) * Math.min(W, H) * 0.35;
+        sparkle(ctx, W / 2 + Math.cos(ang) * rad, H * 0.45 + Math.sin(ang) * rad, 6 + (i % 3) * 3, '#fff6d8', 0.6 + 0.4 * Math.sin(t * 6 + i));
+      }
+      const k = easeOutBack(t / 0.45);
+      ctx.translate(W / 2, H * 0.45); ctx.scale(k, k);
+      drawUpgradeIcon(ctx, E.u, 0, -40, 44, this.t, { glow: true });
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = font(44, 900); this.logoText(ctx, 'しんか！', 0, 40, 44);
+      ctx.font = font(22, 900); outlined(ctx, `『${E.u.name}』`, 0, 86, '#8a5a12', 'rgba(255,250,235,0.95)', 6);
+      ctx.restore();
+    }
   }
 
   newDust(init = false) {
@@ -73,10 +146,8 @@ export class UI {
     this.t += dt;
     const s = g.state, prev = this.prevState;
     if (s !== prev) {
-      if (s === 'playing' && (prev === 'title' || prev === 'gameover' || prev === 'victory')) {
-        this.bubble = null; this.cut = null; this.lightShown = null; this.hadBoss = false; this.newUp = null; this.prevCombo = 0;
-        this.say('nemu', pick(LINES?.start, 'ねむい…けど、がんばる…'), 'sleepy', 3);
-      }
+      if (RUN_STATES.has(s)) this.runUI.onState(s);
+      if (s === 'title') this.confirmNew = 0;
       if (s === 'gameover' || s === 'victory') { this.end = this.makeEnd(s === 'victory'); this.cut = null; this.bubble = null; }
       if (s === 'gallery') this.openGallery();
       if (s === 'title') { this.titleFocus = 0; }
@@ -87,6 +158,11 @@ export class UI {
     }
     this.prevState = s;
 
+    this.runUI.update(dt);
+    for (const o of this.toasts) o.t += dt;
+    this.toasts = this.toasts.filter((o) => o.t < 3.2);
+    if (this.evoFx) { this.evoFx.t += dt; if (this.evoFx.t > 2.4) this.evoFx = null; }
+    if (this.confirmNew > 0) this.confirmNew -= dt;
     if (this.bubble) { this.bubble.t += dt; if (this.bubble.t > this.bubble.dur) this.bubble = null; }
     if (this.cut) { this.cut.t += dt; if (this.cut.t > 1.2) this.cut = null; }
     this.lvl.t += dt;
@@ -109,7 +185,7 @@ export class UI {
 
     if (s === 'playing') {
       const boss = this.findBoss();
-      if (boss && !this.hadBoss) this.bossBanner = 3.2;
+      if (boss && !this.hadBoss) this.banner(`${boss.name || '夜喰い月'}が のぼってきた…`, 'たおせば、夜明け。');
       this.hadBoss = !!boss || this.hadBoss;
     }
     this.bossBanner = Math.max(0, this.bossBanner - dt);
@@ -125,6 +201,11 @@ export class UI {
 
   findBoss() {
     for (const e of this.game.enemies || []) if (e.isBoss && !e.dead) return e;
+    return null;
+  }
+  /** HP バーを出す大きな相手（ボス・強敵） */
+  findBigFoe() {
+    for (const e of this.game.enemies || []) if ((e.isBoss || e.elite) && !e.dead) return e;
     return null;
   }
 
@@ -159,7 +240,7 @@ export class UI {
     if (s !== O.state) { O.state = s; O.stateAt = now; O.last = -1; }
     const since = now - O.stateAt;
     const intro = s === 'levelup' ? (this.lvl.t < 1.0) : s === 'gameover' || s === 'victory' ? (this.end.t < 2.4 || (g.endTimer ?? 0) < 1.4)
-      : s === 'gallery' ? (this.gal.selT < 0.45 || since < 0.3) : since < 0.3;
+      : s === 'gallery' ? (this.gal.selT < 0.45 || since < 0.3) : RUN_STATES.has(s) ? (since < 0.6 || this.toasts.length > 0 || !!this.evoFx) : since < 0.3;
     const interval = s === 'paused' ? 1 / 15 : 1 / 30;
     const need = O.last < 0 || intro || size !== O.size || m.x !== O.mx || m.y !== O.my || m.clicked || input.pressed.size > 0
       || this.kbNav !== O.kb || now - O.last >= interval - 1e-4;
@@ -175,6 +256,7 @@ export class UI {
       case 'paused': this.drawPause(ctx); break;
       case 'gameover': this.drawGameOver(ctx); break;
       case 'victory': this.drawVictory(ctx); break;
+      case 'map': case 'reward': case 'shop': case 'rest': case 'event': this.runUI.draw(ctx); break;
     }
   }
 
@@ -341,7 +423,8 @@ export class UI {
     const mx = input.mouse.x, my = input.mouse.y;
     ctx.save();
     ctx.font = font(20, 800);
-    const label = tch ? 'タップしてはじめる' : 'クリックしてはじめる';
+    const saved = this.savedInfo();
+    const label = saved ? `つづきから（${saved.floor} / ${saved.total} 階）` : tch ? 'タップしてはじめる' : 'クリックしてはじめる';
     const bw = ctx.measureText(label).width + 70;
     this.titleBtns.start = { x: cx - bw / 2, y: by - 24, w: bw, h: 48 };
     ctx.shadowColor = 'rgba(255,233,168,0.8)'; ctx.shadowBlur = 10 + pulse * 16;
@@ -363,11 +446,16 @@ export class UI {
     ctx.save();
     ctx.font = font(15, 800);
     const lg = `おもいで ${nUn}/${MEMORIES.length}`, ls = muted ? 'おと：オフ' : 'おと：オン';
+    const ln = this.confirmNew > 0 ? 'ほんとうに？' : 'はじめから';
     const wg = ctx.measureText(lg).width + 56, ws = ctx.measureText(ls).width + 56, gap = 14;
-    const gx = cx - (wg + gap + ws) / 2, sx2 = gx + wg + gap;
+    const wn = saved ? ctx.measureText(ln).width + 36 : 0;
+    const nx0 = cx - (wg + gap + ws + (saved ? wn + gap : 0)) / 2;
+    const gx = nx0 + (saved ? wn + gap : 0), sx2 = gx + wg + gap;
     this.titleBtns.gallery = { x: gx, y: sy, w: wg, h: sh2 };
     this.titleBtns.sound = { x: sx2, y: sy, w: ws, h: sh2 };
+    this.titleBtns.newRun = saved ? { x: nx0, y: sy, w: wn, h: sh2 } : null;
     const hov = (r) => !tch && hit(r, mx, my);
+    if (saved) this.drawPill(ctx, this.titleBtns.newRun, ln, { focus: (this.kbNav && this.titleFocus === 3) || hov(this.titleBtns.newRun), noIcon: true, dim: this.confirmNew <= 0 });
     this.drawPill(ctx, this.titleBtns.gallery, lg, { focus: (this.kbNav && this.titleFocus === 1) || hov(this.titleBtns.gallery), dot: hasUnseen() });
     drawUpgradeIcon(ctx, { icon: 'heart', color: '#ffd6e4', rarity: 'common' }, gx + 22, sy + sh2 / 2, 9.5, t);
     this.drawPill(ctx, this.titleBtns.sound, ls, { focus: (this.kbNav && this.titleFocus === 2) || hov(this.titleBtns.sound), dim: muted });
@@ -404,18 +492,33 @@ export class UI {
     ctx.restore();
   }
 
-  /** タイトルの入力。'start' | 'gallery' | 'sound' | null */
+  /** 進行中の一夜（つづきから）。毎フレーム localStorage を読まないよう少しだけ覚えておく */
+  savedInfo() {
+    const now = this.t;
+    if (!this._saved || now - this._saved.at > 1) this._saved = { at: now, v: this.game.savedRunInfo?.() || null };
+    return this._saved.v;
+  }
+
+  /** タイトルの入力。'continue' | 'new' | 'gallery' | 'sound' | null */
   titleAction(inp) {
-    const m = inp.mouse, B = this.titleBtns, order = ['start', 'gallery', 'sound'];
-    if (inp.wasPressed('ArrowRight', 'ArrowDown')) { this.titleFocus = (this.titleFocus + 1) % 3; this.kbNav = true; }
-    if (inp.wasPressed('ArrowLeft', 'ArrowUp')) { this.titleFocus = (this.titleFocus + 2) % 3; this.kbNav = true; }
+    const m = inp.mouse, B = this.titleBtns, saved = this.savedInfo();
+    const order = saved ? ['start', 'gallery', 'sound', 'newRun'] : ['start', 'gallery', 'sound'];
+    const n = order.length;
+    const main = () => { this._saved = null; return saved ? 'continue' : 'new'; };
+    const askNew = () => { if (this.confirmNew > 0) { this._saved = null; return 'new'; } this.confirmNew = 2.5; return null; };
+    if (inp.wasPressed('ArrowRight', 'ArrowDown')) { this.titleFocus = (this.titleFocus + 1) % n; this.kbNav = true; }
+    if (inp.wasPressed('ArrowLeft', 'ArrowUp')) { this.titleFocus = (this.titleFocus + n - 1) % n; this.kbNav = true; }
     if (inp.wasPressed('KeyG')) return 'gallery';
-    if (inp.wasPressed('Enter', 'Space')) return order[this.titleFocus];
+    if (inp.wasPressed('Enter', 'Space')) {
+      const f = order[this.titleFocus % n];
+      return f === 'start' ? main() : f === 'newRun' ? askNew() : f;
+    }
     if (m.clicked) {
       this.kbNav = false;
       if (hit(B.gallery, m.x, m.y, 8)) return 'gallery';
       if (hit(B.sound, m.x, m.y, 8)) return 'sound';
-      return 'start'; // ほかの場所はどこでも「はじめる」
+      if (B.newRun && hit(B.newRun, m.x, m.y, 8)) return askNew();
+      return main(); // ほかの場所はどこでも「はじめる / つづきから」
     }
     return null;
   }

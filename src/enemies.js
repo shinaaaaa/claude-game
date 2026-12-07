@@ -33,6 +33,17 @@ const DEFS = {
 };
 const FUR_TIERS = [{ r: 8, hp: 8, speed: 96 }, { r: 13, hp: 22, speed: 74 }, { r: 20, hp: 50, speed: 58 }];
 
+/**
+ * 強敵（ぬし）：ふつうの悪夢を大きく・硬く・こわくしたもの。強敵マスで 1 体出て、たおすと戦闘クリア。
+ * hp は基準値（戦闘の hpMul を掛ける）。scale は見た目と当たりの大きさ。
+ */
+export const ELITES = {
+  bigclock: { type: 'clock', name: '夜ふかしの大時計', scale: 1.55, hp: 2300, speed: 1.15, ringR: 180, ringDmg: 18, tears: 14 },
+  bigfur: { type: 'furball', name: 'もこもこの親玉', scale: 1.9, hp: 2100, speed: 1.0, dash: true },
+  weepking: { type: 'weepstar', name: 'なきむし星の親', scale: 2.0, hp: 1900, speed: 1.0, fan: 5 },
+};
+export const ELITE_IDS = Object.keys(ELITES);
+
 // ---- 難易度カーブ（世界時間 t 秒）----------------------------------------------
 // 1 分目: 少数でも足が速めの群れに囲まれて緊張 / 2〜4 分: 数が一気に増えて「無双」の的に /
 // 5 分: ボス。数値は tests/balance.mjs の自動プレイで調整。
@@ -45,6 +56,9 @@ const BOSS_ADD_RATE = 5;                                                   // �
 
 const CRESCENT_ROLL_SPEED = 480, CRESCENT_ROLL_TIME = 0.65;
 const CLOCK_RING = 120;
+const FUR_LEAP_SPEED = 520, FUR_LEAP_TIME = 0.55;
+/** 戦闘の難しさの時間（世界時間ではなく、階の深さを足した「実効の時間」） */
+const effT = (game) => game.director?.effT ?? game.time;
 
 // ---------------------------------------------------------------------------
 export class Enemy {
@@ -78,6 +92,22 @@ export class Enemy {
       this.mass = 0.7 + this.tier * 0.4;
       this.hpMul = o.hpMul ?? 1;
     }
+    this.scale = 1;
+    this.rbase = this.r;          // 焼き込んだ絵・縁取りの大きさ（scale で拡大して置く）
+    if (o.elite && ELITES[o.elite]) {
+      const E = ELITES[o.elite];
+      this.elite = o.elite;
+      this.name = E.name;
+      this.scale = E.scale;
+      this.r = this.rbase * E.scale;
+      this.maxHp = this.hp = Math.round(E.hp * (o.hpMul ?? 1));
+      this.speed *= E.speed;
+      this.mass = 1e6;            // 押されない（重い）
+      this.contactDamage = Math.round(this.contactDamage * 1.4);
+      this.xpValue = 20;
+      this.ringR = E.ringR; this.ringDmg = E.ringDmg; this.tears = E.tears; this.fan = E.fan; this.eDash = !!E.dash;
+      this.st = 1.5;
+    }
   }
 
   update(wdt, game) {
@@ -108,6 +138,7 @@ export class Enemy {
         break;
       }
       case 'furball': {
+        if (this.eDash) { this.updateFurElite(wdt, game, d, nx, ny); break; }
         const hop = 0.35 + Math.abs(Math.sin(this.t * 5 + this.seed * 7)) * 1.1;
         this.move(nx, ny, this.speed * hop, wdt);
         break;
@@ -143,6 +174,36 @@ export class Enemy {
     }
   }
 
+  // もこもこの親玉：ぴょこぴょこ近づき、ためてから大きく跳びかかる（三日月と同じ帯の予告）。着地で毛玉をまき散らす
+  updateFurElite(wdt, game, d, nx, ny) {
+    this.st -= wdt;
+    if (this.state === 'move') {
+      const hop = 0.35 + Math.abs(Math.sin(this.t * 5 + this.seed * 7)) * 1.1;
+      this.move(nx, ny, this.speed * hop, wdt);
+      if (d < 330 && this.st <= 0) { this.state = 'aim'; this.st = 1.0; this.dirX = nx; this.dirY = ny; }
+    } else if (this.state === 'aim') {
+      if (this.st > 0.4) { this.dirX = nx; this.dirY = ny; }
+      if (this.st <= 0) { this.state = 'roll'; this.st = FUR_LEAP_TIME; }
+    } else if (this.state === 'roll') {
+      this.x += this.dirX * FUR_LEAP_SPEED * wdt; this.y += this.dirY * FUR_LEAP_SPEED * wdt;
+      if (this.st <= 0) {
+        this.state = 'rest'; this.st = 0.9;
+        game.fx.shake?.(5);
+        game.fx.burst?.(this.x, this.y, '#5a4580', 12, 220, 0.5);
+        if (game.enemies.length < 200) {
+          for (let i = 0; i < 4; i++) {
+            const a = rand(0, TAU);
+            const c = new Enemy('furball', this.x + Math.cos(a) * this.r, this.y + Math.sin(a) * this.r, game, { tier: 0, hpMul: this.hpMul ?? 1 });
+            c.kx = Math.cos(a) * 260; c.ky = Math.sin(a) * 260;
+            game.enemies.push(c);
+          }
+        }
+      }
+    } else if (this.state === 'rest') {
+      if (this.st <= 0) { this.state = 'move'; this.st = rand(1.6, 2.4); }
+    }
+  }
+
   // 泣き顔の星：距離を取り、照準線を出してから涙を撃つ
   updateWeepstar(wdt, game, d, nx, ny) {
     this.st -= wdt;
@@ -157,41 +218,53 @@ export class Enemy {
     } else if (this.state === 'aim') {
       if (this.st > 0.35) { this.dirX = nx; this.dirY = ny; } // 前半は追尾、後半は固定
       if (this.st <= 0) {
-        const n = game.time > 150 ? 3 : 1;
+        const n = this.weepN(game);
         const base = Math.atan2(this.dirY, this.dirX);
         for (let i = 0; i < n; i++) {
           const a = base + (i - (n - 1) / 2) * 0.22;
-          game.enemyBullets.push(new EnemyBullet(this.x, this.y, Math.cos(a) * 200, Math.sin(a) * 200, 8));
+          game.enemyBullets.push(new EnemyBullet(this.x, this.y, Math.cos(a) * 200, Math.sin(a) * 200, this.elite ? 10 : 8, this.elite ? { r: 9 } : undefined));
         }
-        this.state = 'move'; this.st = rand(2.2, 3.2);
+        this.state = 'move'; this.st = this.elite ? rand(1.3, 1.8) : rand(2.2, 3.2);
       }
     }
   }
+
+  weepN(game) { return this.fan || (effT(game) > 150 ? 3 : 1); }
 
   // 夜更かしの時計：ゆっくり近づき、ベルを鳴らして衝撃波
   updateClock(wdt, game, d, nx, ny) {
     this.st -= wdt;
     if (this.state === 'move') {
       this.move(nx, ny, this.speed, wdt);
-      if (this.st <= 0 && d < CLOCK_RING + 40) { this.state = 'ring'; this.st = 1.1; }
+      if (this.st <= 0 && d < (this.ringR || CLOCK_RING) + 40) { this.state = 'ring'; this.st = 1.1; }
     } else if (this.state === 'ring') {
       if (this.st <= 0) {
         const p = game.player;
-        const rr = CLOCK_RING + p.r;
-        if (dist2(this.x, this.y, p.x, p.y) < rr * rr) p.hurt(14, game, this);
+        const rr = (this.ringR || CLOCK_RING) + p.r;
+        if (dist2(this.x, this.y, p.x, p.y) < rr * rr) p.hurt(this.ringDmg || 14, game, this);
+        if (this.tears) {
+          // 大時計：ベルのあとに涙の輪（すき間をぬって近づける）
+          const base = rand(0, TAU);
+          for (let i = 0; i < this.tears; i++) {
+            const a = base + i / this.tears * TAU;
+            game.enemyBullets.push(new EnemyBullet(this.x + Math.cos(a) * this.r, this.y + Math.sin(a) * this.r, Math.cos(a) * 150, Math.sin(a) * 150, 9));
+          }
+        }
         this.shock = 0.35;
         game.fx.burst?.(this.x, this.y, '#ff6b8a', 10, 260, 0.4);
         game.fx.shake?.(3);
-        this.state = 'move'; this.st = rand(4, 6);
+        this.state = 'move'; this.st = this.elite ? rand(2.4, 3.2) : rand(4, 6);
       }
     }
   }
 
   takeDamage(amount, game, o = {}) {
     if (this.dead) return 0;
+    // おおものねらい：強敵・ボスへのダメージ加算
+    if (this.elite || this.isBoss) amount *= 1 + (game.player?.stats?.bigDamage || 0);
     this.hp -= amount;
     this.flashUntil = (game.realTime || 0) + 0.09;
-    if (!this.isBoss) {
+    if (!this.isBoss && !this.elite) {
       let dx = this.x - (o.x ?? this.x), dy = this.y - (o.y ?? this.y);
       let l = Math.hypot(dx, dy);
       if (l < 0.01) { dx = o.vx || 0; dy = o.vy || 0; l = Math.hypot(dx, dy) || 1; if (!dx && !dy) dx = 1; }
@@ -208,7 +281,7 @@ export class Enemy {
     game.fx.burst?.(this.x, this.y, '#ff6b8a', 5, 150, 0.4);
     game.fx.burst?.(this.x, this.y, '#5a4580', 7, 120, 0.6);
     sfx(game, 'enemyDie', 0.05);
-    if (this.type === 'furball' && this.tier > 0) {
+    if (this.type === 'furball' && this.tier > 0 && !this.elite) {
       for (let i = 0; i < 2; i++) {
         const a = rand(0, TAU);
         const c = new Enemy('furball', this.x + Math.cos(a) * 6, this.y + Math.sin(a) * 6, game, { tier: this.tier - 1, hpMul: this.hpMul, spdMul: this.spdMul });
@@ -224,9 +297,10 @@ export class Enemy {
 
   /** テレグラフ（予備動作）。止まった世界で読めるようにはっきり描く */
   drawTele(ctx, game) {
-    if (this.type === 'crescent' && this.state === 'aim') {
-      const k = 1 - this.st / 0.9;
-      const len = CRESCENT_ROLL_SPEED * CRESCENT_ROLL_TIME;
+    const leap = this.type === 'furball' && this.eDash && this.state === 'aim';
+    if ((this.type === 'crescent' || leap) && this.state === 'aim') {
+      const k = 1 - this.st / (leap ? 1.0 : 0.9);
+      const len = leap ? FUR_LEAP_SPEED * FUR_LEAP_TIME : CRESCENT_ROLL_SPEED * CRESCENT_ROLL_TIME;
       const ex = this.x + this.dirX * len, ey = this.y + this.dirY * len;
       ctx.lineCap = 'round';
       // 転がる帯。溜めが進むほど濃く
@@ -238,7 +312,7 @@ export class Enemy {
       ctx.lineCap = 'butt';
     } else if (this.type === 'weepstar' && this.state === 'aim') {
       const k = 1 - this.st / 0.85;
-      const n = game.time > 150 ? 3 : 1;
+      const n = this.weepN(game);
       const base = Math.atan2(this.dirY, this.dirX);
       ctx.setLineDash(this.st < 0.35 ? [] : [7, 6]);
       ctx.beginPath();
@@ -249,17 +323,18 @@ export class Enemy {
       teleStroke(ctx, 0.35 + 0.6 * k, this.st < 0.35 ? 2.2 : 1.5);
       ctx.setLineDash([]);
     } else if (this.type === 'clock' && (this.state === 'ring' || this.shock > 0)) {
+      const RING = this.ringR || CLOCK_RING;
       if (this.state === 'ring') {
         const k = 1 - this.st / 1.1;
         ctx.fillStyle = `rgba(${TELE},${0.08 + 0.16 * k})`;
-        ctx.beginPath(); ctx.arc(this.x, this.y, CLOCK_RING * k, 0, TAU); ctx.fill();
-        ctx.beginPath(); ctx.arc(this.x, this.y, CLOCK_RING, 0, TAU);
+        ctx.beginPath(); ctx.arc(this.x, this.y, RING * k, 0, TAU); ctx.fill();
+        ctx.beginPath(); ctx.arc(this.x, this.y, RING, 0, TAU);
         teleStroke(ctx, 0.55 + 0.45 * k, 2.5);
       } else {
         const k = 1 - this.shock / 0.35;
         ctx.strokeStyle = `rgba(${TELE},${0.8 * (1 - k)})`;
         ctx.lineWidth = 6 * (1 - k) + 1;
-        ctx.beginPath(); ctx.arc(this.x, this.y, CLOCK_RING * (0.6 + 0.4 * k), 0, TAU); ctx.stroke();
+        ctx.beginPath(); ctx.arc(this.x, this.y, RING * (0.6 + 0.4 * k), 0, TAU); ctx.stroke();
       }
     }
   }
@@ -483,13 +558,16 @@ const BOSS_PATTERNS = {
 
 // ボスが受けるダメージ倍率。連鎖の余波（爆発・かけら・流れ星・残光）は 0.6 倍、
 // まくらで直接斬り抜ける突進は 1.5 倍。ボス戦は「突進で斬り抜ける」のが主役。
-const BOSS_RESIST = { dash: 1.5, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
+const BOSS_RESIST = { dash: 1.5, lance: 1.0, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
+/** フェーズが変わった直後の「すき」（世界秒）と、その間のダメージ倍率 */
+const BOSS_DAZE = 2.6, BOSS_DAZE_MUL = 1.6;
 
 export class Boss extends Enemy {
-  constructor(x, y, game) {
+  constructor(x, y, game, o = {}) {
     super('boss', x, y, game);
     this.isBoss = true;
-    this.maxHp = this.hp = DEFS.boss.hp;
+    this.maxHp = this.hp = Math.round(o.hp ?? DEFS.boss.hp);
+    this.daze = 0;
     this.name = '夜喰い月';
     this.phase = 1;
     this.mode = 'intro'; this.mt = 2.0;
@@ -515,8 +593,13 @@ export class Boss extends Enemy {
       game.fx.shake?.(12);
       game.fx.floatText?.(this.x, this.y - this.r - 30, ph === 2 ? 'うぅ…ゆるさない…' : 'よるを…かえして…！', '#ff9fb4', 18);
       for (const b of game.enemyBullets) b.dead = true;
-      this.mode = 'idle'; this.mt = 1.2; this.tele = null; this.atk = 0;
+      this.hazards.length = 0;
+      // フェーズの変わり目は「すき」：少しのあいだ攻撃せず、よく効く
+      this.mode = 'idle'; this.mt = BOSS_DAZE; this.tele = null; this.atk = 0;
+      this.daze = BOSS_DAZE;
+      game.fx.floatText?.(this.x, this.y + this.r + 26, 'いまなら効く…！', '#fff6d8', 16);
     }
+    if (this.daze > 0) this.daze -= wdt;
 
     // 移動：ネムから一定距離を保ってゆらゆら
     const dx = this.x - p.x, dy = this.y - p.y;
@@ -607,7 +690,7 @@ export class Boss extends Enemy {
 
   /** 夜喰い月は連鎖の余波に強く、まくらの直撃に弱い */
   takeDamage(amount, game, o = {}) {
-    return super.takeDamage(amount * (BOSS_RESIST[o.source] ?? 1), game, o);
+    return super.takeDamage(amount * (BOSS_RESIST[o.source] ?? 1) * (this.daze > 0 ? BOSS_DAZE_MUL : 1), game, o);
   }
 
   startAttack(game) {
@@ -887,7 +970,7 @@ function teleStroke(ctx, alpha, w) {
   ctx.globalAlpha = 1;
 }
 
-const isElite = (e) => e.type === 'clock' || (e.type === 'furball' && e.tier === 2);
+const isElite = (e) => !!e.elite || e.type === 'clock' || (e.type === 'furball' && e.tier === 2);
 
 /** もこもこの輪郭（重なった円の内側の線が出ないよう、外周だけを 1 本の閉じた線にする） */
 function scallop(P, cx, cy, rx, ry, n, bump, phase) {
@@ -1118,12 +1201,19 @@ export const ENEMY_ART = {
 
 // ---------------------------------------------------------------------------
 export class WaveDirector {
-  constructor() {
+  /**
+   * @param {object} [battle] ラン（src/run.js）の戦闘設定。無ければ従来どおり BOSS_TIME 秒でボス。
+   *   {kind:'battle'|'elite'|'boss', base /*実効時間の下駄（階の深さ）*/, tScale, spawnMul, hpMul, spdMul, elite?, bossHp?}
+   */
+  constructor(battle = null) {
+    this.battle = battle;
     this.spawnAcc = 0;
-    this.swarmT = 40;
+    this.swarmT = battle ? rand(22, 34) : 40;
     this.relocT = 0;
     this.boss = null;
+    this.elite = null;
     this.grid = new Map();
+    this.effT = battle?.base ?? 0;
   }
 
   spawnRadius(game) { return Math.hypot(game.width || 1280, game.height || 720) / 2 + 60; }
@@ -1139,28 +1229,49 @@ export class WaveDirector {
   update(wdt, game) {
     game.boss = this.boss && !this.boss.dead ? this.boss : null;
     if (wdt <= 0) return;
+    const B = this.battle;
     const t = game.time;
-    if (!game.stats.bossSpawned && t >= BOSS_TIME) this.spawnBoss(game);
+    // 実効の時間：階が深いほど、はじめから後半の悪夢が出る
+    const T = this.effT = (B?.base ?? 0) + t * (B?.tScale ?? 1);
+    if (B) {
+      if (B.kind === 'boss' && !game.stats.bossSpawned && t >= 1.2) this.spawnBoss(game);
+      if (B.kind === 'elite' && !this.elite && t >= 0.6) this.spawnElite(game);
+    } else if (!game.stats.bossSpawned && t >= BOSS_TIME) this.spawnBoss(game);
     const bossFight = !!game.boss;
-    const over = game.stats.bossDefeated;
-    const cap = bossFight ? 70 : MAX_ENEMIES;
-    let rate = bossFight ? BOSS_ADD_RATE : spawnRate(t);
+    const over = game.stats.bossDefeated || !!game.battle?.cleared;
+    const cap = bossFight ? 70 : B?.kind === 'elite' ? 160 : MAX_ENEMIES;
+    let rate = bossFight ? BOSS_ADD_RATE : spawnRate(T) * (B?.spawnMul ?? 1);
     if (over) rate = 0;
     this.spawnAcc += rate * wdt;
     const R = this.spawnRadius(game);
-    const hpMul = hpMulAt(t), spdMul = spdMulAt(t), dmgMul = dmgMulAt(t);
+    const hpMul = hpMulAt(T) * (B?.hpMul ?? 1), spdMul = spdMulAt(T) * (B?.spdMul ?? 1), dmgMul = dmgMulAt(T);
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       if (game.enemies.length >= cap) continue;
-      this.spawnOne(game, t, R, hpMul, cap, spdMul, dmgMul);
+      this.spawnOne(game, T, R, hpMul, cap, spdMul, dmgMul);
     }
-    if (!bossFight && !over) {
+    if (!bossFight && !over && B?.kind !== 'boss') {
       this.swarmT -= wdt;
-      if (this.swarmT <= 0) { this.swarm(game, t, R); this.swarmT = rand(26, 34); }
+      if (this.swarmT <= 0) { this.swarm(game, T, R); this.swarmT = rand(26, 34); }
     }
     this.separate(game);
     this.relocT -= wdt;
     if (this.relocT <= 0) { this.relocT = 0.5; this.relocate(game, R); }
+  }
+
+  /** 強敵（ぬし）：ネムの少し先に 1 体 */
+  spawnElite(game) {
+    const B = this.battle, p = game.player;
+    const id = B.elite && ELITES[B.elite] ? B.elite : 'bigclock';
+    const a = rand(0, TAU);
+    const e = createEnemy(ELITES[id].type, p.x + Math.cos(a) * 320, p.y + Math.sin(a) * 320, game,
+      { elite: id, hpMul: (B.eliteHpMul ?? 1), spdMul: B.spdMul ?? 1, dmgMul: 1, tier: 2 });
+    this.elite = e;
+    game.enemies.push(e);
+    game.audio.play?.('combo');
+    game.fx.flash?.('#1a1229', 0.35);
+    game.fx.shake?.(10);
+    game.ui?.banner?.(`${e.name} があらわれた…`, 'たおせば、この夜をすすめる。');
   }
 
   spawnOne(game, t, R, hpMul, cap, spdMul = 1, dmgMul = 1) {
@@ -1193,8 +1304,8 @@ export class WaveDirector {
     let n = Math.floor(Math.min(110, 28 + t / 3.5));
     n = Math.min(n, MAX_ENEMIES - game.enemies.length);
     if (n <= 0) return;
-    const hpMul = 1 + t / 240;
-    const spdMul = SWARM_SPEED * spdMulAt(t);
+    const hpMul = (1 + t / 240) * (this.battle?.hpMul ?? 1);
+    const spdMul = SWARM_SPEED * spdMulAt(t) * (this.battle?.spdMul ?? 1);
     const full = Math.random() < 0.6;
     const base = rand(0, TAU);
     for (let i = 0; i < n; i++) {
@@ -1207,7 +1318,7 @@ export class WaveDirector {
 
   spawnBoss(game) {
     const p = game.player;
-    const boss = new Boss(p.x, p.y - 330, game);
+    const boss = new Boss(p.x, p.y - 330, game, { hp: this.battle?.bossHp });
     this.boss = boss;
     game.boss = boss;
     game.enemies.push(boss);
@@ -1258,7 +1369,7 @@ export class WaveDirector {
     const p = game.player;
     const far = R * 1.7;
     for (const e of game.enemies) {
-      if (e.dead || e.isBoss) continue;
+      if (e.dead || e.isBoss || e.elite) continue;
       if (dist2(e.x, e.y, p.x, p.y) > far * far) {
         const pt = this.spawnPoint(game, R);
         e.x = pt.x; e.y = pt.y; e.kx = 0; e.ky = 0;
