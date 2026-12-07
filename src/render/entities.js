@@ -57,12 +57,13 @@ export class EnemyView {
       if (fx.isLit && !fx.isLit(e.x, e.y, e.r + 8)) continue;
       n++;
       const t = e.t, seed = e.seed;
+      const k = e.scale || 1;   // 強敵（ぬし）は同じ絵を大きく置く
       switch (e.type) {
         case 'sheep': case 'lamb': {
           const S = E[e.type];
           const v = Math.min(SHEEP_V - 1, (seed * SHEEP_V) | 0);
           const f = Math.round(frac((t * 10 + seed * 5) / TAU) * SHEEP_F) % SHEEP_F;
-          B.put(S.frames[v][f], e.x, e.y + Math.sin(t * 5 + seed * 9) * 1.5, e.face || 1, 1);
+          B.put(S.frames[v][f], e.x, e.y + Math.sin(t * 5 + seed * 9) * 1.5, (e.face || 1) * k, k);
           break;
         }
         case 'eyecloud': {
@@ -74,12 +75,12 @@ export class EnemyView {
             const a = Math.atan2(p.y - y, p.x - e.x);
             tex = S.open[((Math.round(a / TAU * EYE_DIRS) % EYE_DIRS) + EYE_DIRS) % EYE_DIRS];
           }
-          B.put(tex, e.x, y);
+          B.put(tex, e.x, y, k, k);
           break;
         }
         case 'crescent': {
           const S = E.crescent;
-          B.put(e.state === 'aim' || e.state === 'roll' ? S.angry : S.calm, e.x, e.y, 1, 1, e.rot);
+          B.put(e.state === 'aim' || e.state === 'roll' ? S.angry : S.calm, e.x, e.y, k, k, e.rot);
           break;
         }
         case 'weepstar': {
@@ -87,14 +88,14 @@ export class EnemyView {
           const y = e.y + Math.sin(t * 3 + seed * 9) * 2;
           const rot = Math.sin(t * 1.5 + seed * 5) * 0.15;
           const f = Math.round(frac(t * 1.6 + seed) * WEEP_F) % WEEP_F;
-          B.put((e.state === 'aim' ? S.aim : S.calm)[f], e.x, y, 1, 1, rot);
+          B.put((e.state === 'aim' ? S.aim : S.calm)[f], e.x, y, k, k, rot);
           break;
         }
         case 'clock': {
           const S = E.clock, r = e.r;
           const ringing = e.state === 'ring';
           const x = e.x + (ringing ? Math.sin(t * 70) * 1.5 : 0);
-          B.put(ringing ? S.ring[Math.round(frac(t * 60 / TAU) * CLOCK_BELL_F) % CLOCK_BELL_F] : S.calm, x, e.y);
+          B.put(ringing ? S.ring[Math.round(frac(t * 60 / TAU) * CLOCK_BELL_F) % CLOCK_BELL_F] : S.calm, x, e.y, k, k);
           const h = ART.clockHands(e);
           const col = packColor(HAND, 1);
           B.putA(T.white, x, e.y + r * 0.1, 0, 0.5, (r * 0.55) / 8, 2 / 8, h.a1, col);
@@ -105,7 +106,7 @@ export class EnemyView {
           const S = E.furball.tiers[e.tier ?? 2] || E.furball.tiers[2];
           const hop = Math.abs(Math.sin(t * 5 + seed * 7));
           const f = Math.round(frac((seed * 50 + t * 3) / TAU) * FUR_F) % FUR_F;
-          B.put(S.frames[f], e.x, e.y - hop * e.r * 0.3, e.face || 1, 0.92 + hop * 0.08);
+          B.put(S.frames[f], e.x, e.y - hop * e.r * 0.3, (e.face || 1) * k, (0.92 + hop * 0.08) * k);
           break;
         }
       }

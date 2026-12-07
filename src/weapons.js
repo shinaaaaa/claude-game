@@ -1,5 +1,6 @@
 // 戦闘エージェント: ネムの「ぎゅっと突進」、星のかけら弾、悪夢の涙弾、連鎖効果。
 import { TAU, clamp, rand, dist2 } from './util.js';
+import { LANCE_BASE, LANCE_STEP, CHARGE_BASE, CHARGE_STEP } from './upgrades.js';
 
 const MIN_DASH = 90;          // 最低突進距離
 const MAX_BULLETS = 450;      // 星のかけら弾の上限
@@ -30,9 +31,9 @@ export function comboMul(game) {
   const s = game.player.stats;
   return 1 + (s.comboDamage || 0) * Math.min(game.combo?.count || 0, COMBO_DAMAGE_CAP) / 10;
 }
-export function rollDamage(base, game) {
+export function rollDamage(base, game, forceCrit = false) {
   const s = game.player.stats;
-  const crit = Math.random() < (s.critChance || 0);
+  const crit = forceCrit || Math.random() < (s.critChance || 0);
   return { dmg: base * comboMul(game) * (crit ? (s.critMult || 2) : 1), crit };
 }
 
@@ -70,7 +71,7 @@ export class Bullet {
     this.life = o.life ?? 1.6;       // 世界時間
     this.age = 0;
     this.speed = Math.hypot(vx, vy);
-    this.target = null; this.retarget = 0;
+    this.target = o.target || null; this.retarget = o.target ? 1e9 : 0;   // o.target：狙いを固定（星の槍）
     this.spin = Math.random() * TAU;
   }
   update(wdt, game) {
@@ -80,7 +81,7 @@ export class Bullet {
     if (this.life <= 0) { this.dead = true; return; }
     if (this.homing > 0) {
       this.retarget -= wdt;
-      if (this.retarget <= 0 || !this.target || this.target.dead) {
+      if (this.retarget <= 0 || !this.target || this.target.dead || this.hitSet.has(this.target)) {
         this.retarget = 0.15;
         this.target = nearestEnemy(game, this.x, this.y, 380, this.hitSet);
       }
@@ -144,7 +145,18 @@ export function performDash(p, game, tx, ty) {
     sx: p.x, sy: p.y, ex: p.x + nx * len, ey: p.y + ny * len, nx, ny,
     t: 0, dur: clamp(0.08 + (len / 260) * 0.03, 0.08, 0.12), hit: new Set(), hits: 0,
     freeze: 0, stopBudget: HITSTOP_BUDGET,
+    power: 1, powerCrit: false,
   };
+  // ためぎゅっ：溜めた分だけこの突進が強くなる（溜めきると会心にもなる＝進化）
+  const s = p.stats;
+  if (s.charge > 0 && p.chargeLevel > 0.05) {
+    const k = p.chargeLevel;
+    p.dash.power = 1 + k * (CHARGE_BASE + CHARGE_STEP * s.charge);
+    p.dash.powerCrit = k >= 1 && s.chargeCrit > 0;
+    p.dash.charged = k >= 1;
+    if (k >= 1) { game.fx.addLight?.(p.x, p.y, 140, 0.3, '#ffd9e6'); game.fx.burst?.(p.x, p.y, '#ffd9e6', 10, 260, 0.35); }
+    p.chargeLevel = 0;
+  }
   p.dashing = true;
   p.aimAngle = Math.atan2(ny, nx);
   if (Math.abs(nx) > 0.05) p.facing = nx > 0 ? 1 : -1;
@@ -194,7 +206,7 @@ function passThrough(p, game, nx, ny, len) {
 
 function dashHit(p, game, e, cx, cy, mul, light) {
   const s = p.stats, D = p.dash;
-  const { dmg, crit } = rollDamage(s.dashDamage * mul, game);
+  const { dmg, crit } = rollDamage(s.dashDamage * mul * (D ? D.power : 1), game, !!D?.powerCrit);
   e.takeDamage(dmg, game, { x: cx, y: cy, vx: D ? D.nx : 0, vy: D ? D.ny : 0, crit, source: 'dash', knock: light ? 200 : 340 });
   game.fx.burst?.(e.x, e.y, Math.random() < 0.5 ? '#fbf7ff' : '#cbb8f0', light ? 4 : 7, 220, 0.4);
   sfx(game, 'hit', 0.035);
@@ -252,6 +264,7 @@ function updateDash(dt, p, game) {
 function endDash(p, game) {
   const D = p.dash, s = p.stats, w = W(p);
   const landHits = landingShockwave(p, game, D);
+  if (s.lance > 0) fireLances(p, game, D);
   if (D.hits + landHits > 0) game.fx.addLight?.(p.x, p.y, 120 + (D.hits + landHits) * 12, 0.3, '#e9dcff');
   if (D.hits >= 6) game.fx.shake?.(Math.min(14, 3 + D.hits * 0.5));
   if (s.afterimage > 0) {
@@ -294,7 +307,7 @@ function landingShockwave(p, game, D) {
     let ux = d > 0.5 ? (en.x - x) / d : (D ? D.nx : 1), uy = d > 0.5 ? (en.y - y) / d : (D ? D.ny : 0);
     hits++;
     if (mul > 0) {
-      const { dmg, crit } = rollDamage(s.dashDamage * mul, game);
+      const { dmg, crit } = rollDamage(s.dashDamage * mul * (D ? D.power : 1), game);
       en.takeDamage(dmg, game, { x: en.x - ux, y: en.y - uy, crit, source: 'dash', knock: kn * (1 - LAND_POP) });
     } else if (!en.isBoss) {
       const k = kn * (1 - LAND_POP) / (en.mass || 1);
@@ -335,6 +348,35 @@ function landingShockwave(p, game, D) {
     if (f > 0.004) { if (D) D.stopBudget -= f; game.hitStop(f); }
   }
   return hits;
+}
+
+/**
+ * つらぬく一撃：突進の終わりに、近くでいちばん大きな悪夢（強敵・ボス優先、残り HP の多い順）へ
+ * 狙いを固定した星の槍を飛ばす。単体向けの大きな一撃（強敵・ボスが硬すぎないように）。
+ */
+const LANCE_RANGE = 520;
+function fireLances(p, game, D) {
+  const s = p.stats;
+  const n = Math.max(1, Math.round(s.lanceCount || 1));
+  const cand = [];
+  for (const e of game.enemies) {
+    if (e.dead) continue;
+    const d2 = dist2(p.x, p.y, e.x, e.y);
+    const R = LANCE_RANGE + e.r;
+    if (d2 > R * R) continue;
+    cand.push({ e, score: (e.isBoss || e.elite ? 1e7 : 0) + e.hp });
+  }
+  if (!cand.length) return;
+  cand.sort((a, b) => b.score - a.score);
+  for (let i = 0; i < n; i++) {
+    const tgt = cand[Math.min(i, cand.length - 1)].e;
+    const a = Math.atan2(tgt.y - p.y, tgt.x - p.x) + (i - (n - 1) / 2) * 0.5;
+    const sp = 820;
+    const { dmg, crit } = rollDamage(s.dashDamage * (LANCE_BASE + LANCE_STEP * s.lance) * (D ? D.power : 1), game);
+    game.bullets.push(new Bullet(p.x, p.y, Math.cos(a) * sp, Math.sin(a) * sp, dmg,
+      { r: 11, pierce: 0, homing: 14, crit, source: 'lance', life: 0.9, target: tgt }));
+  }
+  sfx(game, 'shard', 0.05);
 }
 
 // ---- 連鎖 -------------------------------------------------------------------

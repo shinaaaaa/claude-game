@@ -23,10 +23,11 @@ export class ThreatOverlayView {
   }
 
   _put(e, kind, alpha, pose) {
-    const tex = this.T.rim(e.type, e.r, kind);
+    const tex = this.T.rim(e.type, e.rbase ?? e.r, kind);
     if (!tex) return;
+    const k = e.scale || 1;
     const flip = (e.type === 'sheep' || e.type === 'lamb') && e.face === -1 ? -1 : 1;
-    this.rims.put(tex, pose.x, pose.y, flip, 1, pose.rot, alpha >= 1 ? -1 : packColor(0xffffff, alpha));
+    this.rims.put(tex, pose.x, pose.y, flip * k, k, pose.rot, alpha >= 1 ? -1 : packColor(0xffffff, alpha));
   }
 
   sync(game) {
