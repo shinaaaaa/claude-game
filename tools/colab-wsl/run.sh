@@ -252,6 +252,8 @@ cmd_run() {
     if vm_alive; then log "前回確保した GPU（$VM_GPU）を引き継ぎます。"
     else log "前回の GPU（$VM_GPU）はもう使えませんでした。"; forget_vm; fi
   fi
+  # 引き継いだ GPU と希望が違うときは、新しい方が取れた場合だけ切り替える
+  if [[ -n "$VM_SESSION" && "${WANT_GPU^^}" != "${VM_GPU^^}" ]]; then switch_gpu "${WANT_GPU^^}"; fi
 
   local delay=30 rc started fails=0 g
   while [[ ! -e "$STOPFILE" ]]; do
