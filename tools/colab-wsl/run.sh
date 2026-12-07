@@ -28,6 +28,7 @@ TOKEN_FILE="$CONF_DIR/token"
 LOG="$STATE_DIR/run.log"          # すべての出力（調査用）
 WORKLOG="$STATE_DIR/worklog.txt"  # 作業録（人が読む用）
 PIDFILE="$STATE_DIR/run.pid"
+BEAT="$STATE_DIR/exec.beat"
 STOPFILE="$STATE_DIR/stop"
 VMFILE="$STATE_DIR/vm"            # 確保中の VM:「セッション名 GPU 確保時刻」
 REMOTE_TOKEN="/content/nemu_token"
@@ -59,16 +60,19 @@ colab_cmd() {
   if [[ "${NEMU_DRY_RUN:-0}" == 1 ]]; then
     echo "[dry-run] colab $*"
     case "${1:-}" in
-      exec) sleep 1
+      exec) sleep "${NEMU_DRY_EXEC_SLEEP:-1}"
         echo "[job 001] 開始 ｜ 待ち 0件"; echo "job 001: 完了 12秒（4枚）"
         [[ "${NEMU_DRY_EXEC_RC:-1}" == 5 ]] && echo "NEMU_RESTART gpu=${NEMU_DRY_RESTART_GPU:-}"
         return "${NEMU_DRY_EXEC_RC:-1}" ;;
-      restart-kernel) [[ -e "$STATE_DIR/dry-lost" ]] && { rm -f "$STATE_DIR/dry-lost"; return 1; }; return 0 ;;
+      ls) [[ -e "$STATE_DIR/dry-lost" ]] && { rm -f "$STATE_DIR/dry-lost"; return 1; }; return 0 ;;
       new) [[ "${5:-}" == "${NEMU_DRY_FAIL_GPU:-none}" ]] && return 1; return 0 ;;
     esac
     return 0
   fi
-  colab "$@"
+  # どのコマンドも固まったままにしない（exec は run_worker の見張りが面倒を見る）
+  local t=180
+  case "${1:-}" in new) t=900 ;; exec) t=0 ;; esac
+  if (( t > 0 )); then timeout -k 15 "$t" colab "$@"; else colab "$@"; fi
 }
 
 need_cli() {
@@ -125,9 +129,8 @@ save_vm() { VM_SESSION="$1"; VM_GPU="$2"; printf '%s %s %s\n' "$1" "$2" "$(date 
 forget_vm() { VM_SESSION=""; VM_GPU=""; rm -f "$VMFILE"; }
 
 vm_alive() {
-  # カーネルを再起動できれば VM は生きている。切れた接続の残りもここで片付く。
-  # ワーカーはカーネルとは別のプロセスで動いているので、再起動しても止まらない（colab/nemu_launch.py）。
-  [[ -n "$VM_SESSION" ]] && colab_cmd restart-kernel -s "$VM_SESSION" </dev/null >>"$LOG" 2>&1
+  # VM のファイル一覧が取れれば生きている（カーネルには触らない。動いているワーカーの邪魔をしない）
+  [[ -n "$VM_SESSION" ]] && colab_cmd ls -s "$VM_SESSION" /content </dev/null >>"$LOG" 2>&1
 }
 
 other_session() { [[ "${1:-}" == nemu ]] && echo nemu-b || echo nemu; }
@@ -196,6 +199,7 @@ filter_output() {
     line="${line//$'\r'/}"
     ts="$(date '+%F %T')"
     printf '%s | %s\n' "$ts" "$line" >>"$LOG"
+    touch "$BEAT"
     if [[ "$line" =~ $WORKLOG_RE ]]; then
       printf '%s   %s\n' "$ts" "$line" | tee -a "$WORKLOG"
     fi
@@ -211,9 +215,34 @@ run_worker() {
     log "ワーカーを VM に送れませんでした。"
     return 11
   fi
+  # 接続ごとに新しい印を VM に置く。前の接続の起動係がカーネルに残っていても、これを見て身を引く
+  local attach="$STATE_DIR/attach" epid rc
+  (umask 077; printf '%s-%s\n' "$(date +%s)" "$RANDOM" >"$attach")
+  if ! colab_cmd upload -s "$VM_SESSION" "$attach" /content/nemu_attach </dev/null >>"$LOG" 2>&1; then
+    log "VM に接続できませんでした。"
+    return 11
+  fi
   log "ワーカーに接続します（GPU $VM_GPU。動いていなければ起動します）。"
-  colab_cmd exec -s "$VM_SESSION" --timeout "$EXEC_TIMEOUT" -f "$LAUNCHER" </dev/null 2>&1 | filter_output
-  return "${PIPESTATUS[0]}"
+  touch "$BEAT"
+  if [[ "${NEMU_DRY_RUN:-0}" == 1 ]]; then
+    colab_cmd exec -s "$VM_SESSION" --timeout "$EXEC_TIMEOUT" -f "$LAUNCHER" </dev/null > >(filter_output) 2>&1 &
+  else
+    colab exec -s "$VM_SESSION" --timeout "$EXEC_TIMEOUT" -f "$LAUNCHER" </dev/null > >(filter_output) 2>&1 &
+  fi
+  epid=$!
+  trap 'kill "$epid" 2>/dev/null; exit 143' TERM INT HUP
+  # 見張り: 出力がまったく来ないまま長く経ったら（固まった接続）、打ち切ってつなぎ直す
+  while kill -0 "$epid" 2>/dev/null; do
+    sleep 5
+    if (( $(date +%s) - $(stat -c %Y "$BEAT") > EXEC_TIMEOUT + 300 )); then
+      echo "$(date '+%F %T') ワーカーからの応答が $(( (EXEC_TIMEOUT + 300) / 60 )) 分ありません。接続をやり直します。" | tee -a "$LOG" "$WORKLOG"
+      kill "$epid" 2>/dev/null; sleep 10; kill -9 "$epid" 2>/dev/null
+      break
+    fi
+  done
+  wait "$epid"; rc=$?
+  sleep 1   # 出力の残りを書き終えるのを待つ
+  return "$rc"
 }
 
 wait_token_change() {
@@ -228,7 +257,9 @@ nap() {  # 停止の指示が来たらすぐ起きる sleep
   while (( n < $1 )) && [[ ! -e "$STOPFILE" ]]; do sleep 5; n=$((n + 5)); done
 }
 
+RUNJOB=""
 on_signal() {
+  [[ -n "$RUNJOB" ]] && kill "$RUNJOB" 2>/dev/null
   if [[ -e "$STOPFILE" ]]; then
     release_vm
     log "=== 停止しました ==="
@@ -284,7 +315,7 @@ cmd_run() {
     fi
 
     started=$(date +%s); fresh=0
-    run_worker & wait $!; rc=$?
+    run_worker & RUNJOB=$!; wait "$RUNJOB"; rc=$?; RUNJOB=""
     [[ -e "$STOPFILE" ]] && break
     case $rc in
       0)  log "Claude から停止の指示が来ました。"; touch "$STOPFILE"; break ;;

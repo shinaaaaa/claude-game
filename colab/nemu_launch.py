@@ -10,6 +10,8 @@
 - 動いていれば、つなぎ直して出力の続きを流す（届いたトークンは使わずに消す）。
 - 終わっていて結果（終了コード）がまだ伝わっていなければ、それを伝える。
 - 終了コードはワーカーのものをそのまま返す（0 停止の指示 / 3 トークン / 4 GPU 無し / 5 再起動の指示 / 1 その他）。
+- 接続が切れたあとカーネルに残った古い起動係は、/content/nemu_attach が書き換わったら自分から抜ける
+  （新しい exec がその後ろで待たされて固まらないように）。
 - ワーカーが SILENT_KILL_SEC 以上まったく出力しないときは固まったとみなして止め、1 を返す。
 """
 import os, signal, sys, time
@@ -21,6 +23,7 @@ PIDF = f"{C}/nemu_worker.pid"
 RCF = f"{C}/nemu_worker.rc"
 TOKEN_IN = f"{C}/nemu_token"
 TOKEN_RUN = f"{C}/.nemu_token_run"
+ATTACH = f"{C}/nemu_attach"   # run.sh が exec の直前に新しい値を書く。値が変わったら古い起動係は身を引く
 SILENT_KILL_SEC = float(os.environ.get("NEMU_SILENT_KILL_SEC", "900"))
 POLL = 0.5
 
@@ -119,7 +122,15 @@ def stop_group(pid):
             time.sleep(0.5)
 
 
-def follow(pid, offset):
+def attach_id():
+    try:
+        with open(ATTACH) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def follow(pid, offset, me):
     last_out = time.time()
     buf = b""
     while True:
@@ -137,6 +148,9 @@ def follow(pid, offset):
             for ln in lines:
                 print(ln.decode("utf-8", "replace").rstrip("\r").split("\r")[-1], flush=True)
             last_out = time.time()
+        if me and attach_id() != me:
+            # 接続が切れたあとも残っていた古い起動係。新しい接続に任せて抜ける（ワーカーは止めない）
+            return 0
         if not running:
             if buf:
                 print(buf.decode("utf-8", "replace"), flush=True)
@@ -153,6 +167,7 @@ def follow(pid, offset):
 
 def main():
     token = take_token()
+    me = attach_id()
     pid = read_pid()
     if pid and alive(pid):
         say(f"動いているワーカーにつなぎ直します（PID {pid}）。")
@@ -161,7 +176,7 @@ def main():
         except OSError:
             size = 0
         offset = max(0, size - 3000)
-        rc = follow(pid, offset)
+        rc = follow(pid, offset, me)
     elif pid and os.path.isfile(RCF):
         say("前回のワーカーは接続が切れている間に終わっていました。結果を伝えます。")
         try:
@@ -176,7 +191,7 @@ def main():
             say("GitHub トークンが VM に届いていません。")
             sys.exit(3)
         pid, offset = start(token)
-        rc = follow(pid, offset)
+        rc = follow(pid, offset, me)
     sys.exit(rc)
 
 
