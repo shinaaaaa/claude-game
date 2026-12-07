@@ -19,6 +19,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$HERE/../.." && pwd)"
 SELF="$REPO_DIR/tools/colab-wsl/run.sh"
 WORKER="$REPO_DIR/colab/nemu_worker.py"
+LAUNCHER="$REPO_DIR/colab/nemu_launch.py"
 WANT_GPU="${NEMU_GPU:-T4}"
 EXEC_TIMEOUT="${NEMU_EXEC_TIMEOUT:-1200}"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nemu-lab"
@@ -124,7 +125,8 @@ save_vm() { VM_SESSION="$1"; VM_GPU="$2"; printf '%s %s %s\n' "$1" "$2" "$(date 
 forget_vm() { VM_SESSION=""; VM_GPU=""; rm -f "$VMFILE"; }
 
 vm_alive() {
-  # カーネルを再起動できれば VM は生きている（前回の処理の残りやメモリもここで片付く）
+  # カーネルを再起動できれば VM は生きている。切れた接続の残りもここで片付く。
+  # ワーカーはカーネルとは別のプロセスで動いているので、再起動しても止まらない（colab/nemu_launch.py）。
   [[ -n "$VM_SESSION" ]] && colab_cmd restart-kernel -s "$VM_SESSION" </dev/null >>"$LOG" 2>&1
 }
 
@@ -187,7 +189,7 @@ update_repo() {
 }
 
 # ワーカーの出力: すべて run.log へ。作業録と画面には要点だけ。
-WORKLOG_RE='^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗'
+WORKLOG_RE='^\[起動係\]|^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗'
 filter_output() {
   local line ts
   while IFS= read -r line; do
@@ -205,8 +207,12 @@ run_worker() {
     log "トークンを VM に送れませんでした。"
     return 11
   fi
-  log "ワーカーを起動します（GPU $VM_GPU）。"
-  colab_cmd exec -s "$VM_SESSION" --timeout "$EXEC_TIMEOUT" -f "$WORKER" </dev/null 2>&1 | filter_output
+  if ! colab_cmd upload -s "$VM_SESSION" "$WORKER" /content/nemu_worker.py </dev/null >>"$LOG" 2>&1; then
+    log "ワーカーを VM に送れませんでした。"
+    return 11
+  fi
+  log "ワーカーに接続します（GPU $VM_GPU。動いていなければ起動します）。"
+  colab_cmd exec -s "$VM_SESSION" --timeout "$EXEC_TIMEOUT" -f "$LAUNCHER" </dev/null 2>&1 | filter_output
   return "${PIPESTATUS[0]}"
 }
 
@@ -255,7 +261,7 @@ cmd_run() {
   # 引き継いだ GPU と希望が違うときは、新しい方が取れた場合だけ切り替える
   if [[ -n "$VM_SESSION" && "${WANT_GPU^^}" != "${VM_GPU^^}" ]]; then switch_gpu "${WANT_GPU^^}"; fi
 
-  local delay=30 rc started fails=0 g
+  local delay=30 rc started fresh=0 g
   while [[ ! -e "$STOPFILE" ]]; do
     update_repo
     if [[ -z "$VM_SESSION" ]]; then
@@ -263,30 +269,29 @@ cmd_run() {
         log "${delay} 秒後にもう一度確保を試みます。"
         nap "$delay"; delay=$(( delay * 2 > 600 ? 600 : delay * 2 )); continue
       fi
-      delay=30
-    elif (( fails > 0 )) && ! vm_alive; then
+      delay=30; fresh=1
+    elif (( ! fresh )) && ! vm_alive; then
       log "GPU（$VM_GPU）との接続が切れました（Colab 側の時間切れなど）。確保し直します。"
       forget_vm; continue
     fi
 
-    started=$(date +%s)
+    started=$(date +%s); fresh=0
     run_worker & wait $!; rc=$?
     [[ -e "$STOPFILE" ]] && break
     case $rc in
       0)  log "Claude から停止の指示が来ました。"; touch "$STOPFILE"; break ;;
-      3)  wait_token_change; fails=1; continue ;;
+      3)  wait_token_change; continue ;;
       4)  log "この VM では GPU が使えませんでした。確保し直します。"; release_vm; continue ;;
       5)  g="$(grep -o 'NEMU_RESTART gpu=[A-Z0-9]*' "$LOG" | tail -n 1 | cut -d= -f2)"
           log "Claude から再起動の指示が来ました。"
           if [[ -n "$g" && "$g" != "$VM_GPU" ]]; then WANT_GPU="$g"; switch_gpu "$g"; fi
-          fails=1; delay=30; continue ;;   # 同じ VM でカーネルだけ再起動して、最新のワーカーで再開
+          delay=30; continue ;;   # 同じ VM のまま、最新のワーカーで起動し直す
       130) log "ワーカーが中断されました。" ;;
       *)  log "ワーカーが終了しました（コード $rc）。" ;;
     esac
     # 長く動いたあとの終了はすぐ再開。短時間で続けて落ちるときは間隔を広げる（GPU は確保したまま）。
     if (( $(date +%s) - started > 1800 )); then delay=30; fi
-    fails=$((fails + 1))
-    log "${delay} 秒後に、同じ GPU のままワーカーを再開します。"
+    log "${delay} 秒後に、同じ GPU のままワーカーにつなぎ直します（動き続けていればそのまま、止まっていれば起動し直します）。"
     nap "$delay"; delay=$(( delay * 2 > 600 ? 600 : delay * 2 ))
   done
   trap - INT TERM HUP
