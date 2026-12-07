@@ -558,7 +558,7 @@ const BOSS_PATTERNS = {
 
 // ボスが受けるダメージ倍率。連鎖の余波（爆発・かけら・流れ星・残光）は 0.6 倍、
 // まくらで直接斬り抜ける突進は 1.5 倍。ボス戦は「突進で斬り抜ける」のが主役。
-const BOSS_RESIST = { dash: 1.5, lance: 1.0, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
+const BOSS_RESIST = { dash: 1.5, lance: 0.75, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
 /** フェーズが変わった直後の「すき」（世界秒）と、その間のダメージ倍率 */
 const BOSS_DAZE = 2.6, BOSS_DAZE_MUL = 1.6;
 

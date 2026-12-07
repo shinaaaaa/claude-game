@@ -249,8 +249,8 @@ export const UPGRADES = [
   {
     id: 'evo_comet', kind: 'weapon', name: 'ほうき星のひと突き', rarity: 'evolution', maxLevel: 1, color: '#ffd98a', icon: 'comet',
     base: 'lance', partner: 'hunter',
-    desc: () => '星の槍がほうき星に。槍が 2本になり、強敵とボスへのダメージ +15%',
-    apply: (p) => { add(p, 'lanceCount', 1); add(p, 'bigDamage', 0.15); },
+    desc: () => '星の槍がほうき星に。槍が 2本になる',
+    apply: (p) => { add(p, 'lanceCount', 1); },   // 強敵・ボス +15% は外した（狙えば毎回届くので、ボスが 60 秒を切らないように）
   },
   {
     id: 'evo_dozestrike', kind: 'weapon', name: 'まどろみの一閃', rarity: 'evolution', maxLevel: 1, color: '#ffd98a', icon: 'sparkle',

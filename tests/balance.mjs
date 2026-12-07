@@ -3,7 +3,10 @@
 // Usage: node tests/balance.mjs [runs=6] [policies=all] [seedBase=1]
 //   policies (comma separated): human (good picks, ~6 decisions/s), random (random picks),
 //   casual (random picks, slow reactions, sloppy aim), passive (never attacks),
-//   kite / aggro (frame-perfect superhuman bots). all = human,random,casual
+//   aim (plays like human but commits to the evolution path of its first わざ: takes every step on it,
+//        spends rests on it), aim:<weapon id> (same, but starts the night with that わざ Lv1 — a test cheat
+//        to check one evolution, e.g. aim:lance), kite / aggro (frame-perfect superhuman bots).
+//   all = aim,human,casual
 //   e.g. node tests/balance.mjs 4 human,casual
 // The page's own requestAnimationFrame loop is disabled; the harness calls game.update(dt)
 // directly (fixed 1/60 s steps) and drives the shared `input` object, so a 5-minute run
@@ -37,7 +40,9 @@ function botScript() {
   window.__bot = {
     setup(policy) {
       const g = window.__game;
-      this.policy = policy;
+      this.aimFor = policy.startsWith('aim:') ? policy.slice(4) : null;
+      this.policy = policy.startsWith('aim') ? 'aim' : policy;
+      this.aimTarget = this.aimFor; this.evoFloors = [];
       this.dmg = {}; this.hitsTaken = 0; this.hitSrc = {}; this.dmgTaken = 0; this.minLight = 100;
       this.samples = []; this.lastKills = 0; this.lastDmgTotal = 0; this.nextSample = 15;
       this.picks = []; this.orbitDir = 1; this.flipT = 0; this.dashes = 0; this.dashHits = 0;
@@ -45,6 +50,7 @@ function botScript() {
       this.peakEnemies = 0; this.levelAt = {};
       this.battles = []; this.cur = null; this.counts = { levelup: 0, reward: 0, map: 0, shop: 0, rest: 0, event: 0 }; this.evos = []; this.decisions = [];
       g.newRun(Math.floor(Math.random() * 1e9));
+      if (this.aimFor) g.run.slots.weapon.push({ id: this.aimFor, lv: 1 });
       // instrument damage by source
       const self = this;
       const E = g.enemies.constructor; // Array; patch prototype via first created enemy later
@@ -121,7 +127,9 @@ function botScript() {
         if (rnd) pick = ch[Math.floor(Math.random() * ch.length)];
         else {
           const hp = R.light / this.maxLightOf(g);
-          const score = (n) => ({ rest: hp < 0.55 ? 50 : 5, elite: hp > 0.7 ? 30 : 2, battle: 20, event: 15, shop: 18, boss: 100 }[n.type] ?? 0) + Math.random();
+          // aim: until its evolution is done it prefers the nodes that give rewards (battles) over events
+          const chasing = this.policy === 'aim' && !R.slots.weapon.some((w) => w.evo);
+          const score = (n) => ({ rest: hp < 0.55 ? 50 : 5, elite: hp > 0.7 ? 30 : 2, battle: 20, event: chasing ? 8 : 15, shop: 18, boss: 100 }[n.type] ?? 0) + Math.random();
           pick = ch.slice().sort((a, b) => score(b) - score(a))[0];
         }
         this.decisions.push(pick.type);
@@ -138,14 +146,17 @@ function botScript() {
           if (rnd) idx = ok[Math.floor(Math.random() * ok.length)][1];
           else idx = ok.sort((a, b) => this.permScore(R, b[0]) - this.permScore(R, a[0]))[0][1];
         }
+        const f = this.floorNow(g);
         const res = g.takeReward(idx);
-        if (res?.evolved) this.evos.push(res.evolved.id);
+        this.noteEvo(res, f);
         return;
       }
       if (st === 'shop') {
         this.counts.shop++;
         const node = R.map.find((n) => n.id === R.cur);
-        const i = node.shop.findIndex((o) => !o.sold && o.cost !== 'give' && this.Run.canTake(R, this.U.getUpgrade(o.id)) !== 'full' && (o.cost !== 'light' || R.light > 60));
+        const okShop = (o) => !o.sold && o.cost !== 'give' && this.Run.canTake(R, this.U.getUpgrade(o.id)) !== 'full' && (o.cost !== 'light' || R.light > 60);
+        let i = node.shop.findIndex(okShop);
+        if (this.policy === 'aim') { const j = node.shop.findIndex((o) => okShop(o) && this.onPath(R, this.U.getUpgrade(o.id))); if (j >= 0) i = j; }
         if (i >= 0 && !this._shopped) { this._shopped = true; g.shopBuy(i); return; }
         this._shopped = false;
         g.shopLeave();
@@ -156,12 +167,15 @@ function botScript() {
         const hp = R.light / this.maxLightOf(g);
         const owned = ['weapon', 'passive'].flatMap((k) => R.slots[k].map((s, i) => [k, i, s]))
           .filter(([k, i, s]) => s.lv < this.U.getUpgrade(s.id).maxLevel || this.Run.readyEvolutions(R).some((e) => e.base === s.id));
-        if (R.pending?.kind !== 'pickOwned' && (hp < 0.6 || !owned.length)) { g.restHeal(); return; }
-        if (!owned.length) { g.completeNode(); return; }
         const evo = owned.find(([k, i, s]) => this.Run.readyEvolutions(R).some((e) => e.base === s.id));
-        const [k, i] = evo || owned.sort((a, b) => this.prio(b[2].id) - this.prio(a[2].id))[0];
+        const path = this.policy === 'aim' && owned.find(([k, i, s]) => s.id === this.target(R) && !s.evo);
+        const healAt = this.policy === 'aim' && (evo || path) ? 0.35 : 0.6;
+        if (R.pending?.kind !== 'pickOwned' && (hp < healAt || !owned.length)) { g.restHeal(); return; }
+        if (!owned.length) { g.completeNode(); return; }
+        const [k, i] = evo || path || owned.sort((a, b) => this.prio(b[2].id) - this.prio(a[2].id))[0];
+        const f = this.floorNow(g);
         const res = g.restUpgrade(k, i);
-        if (res?.evolved) this.evos.push(res.evolved.id);
+        this.noteEvo(res, f);
         return;
       }
       if (st === 'event') {
@@ -174,9 +188,31 @@ function botScript() {
       }
     },
     maxLightOf(g) { return this.Run.maxLightOf(g.run); },
+    floorNow(g) { const n = g.run.map.find((x) => x.id === g.run.cur); return n ? n.f + 1 : null; },
+    noteEvo(res, f) {
+      if (!res?.evolved) return;
+      this.evos.push(res.evolved.id);
+      this.evoFloors.push(f);
+    },
+    // aim: the わざ whose evolution it commits to (the first one it owns; re-picks if that one evolved or was lost,
+    // and follows another path only when that one is strictly closer — the path the reward screen keeps offering)
+    target(R) {
+      const paths = this.Run.evoPaths(R).filter((p) => p.slot.id !== 'charge');   // ためぎゅっ is being reworked: never aim for it
+      const cur = paths.find((p) => p.slot.id === this.aimTarget);
+      const best = paths.sort((a, b) => a.left - b.left)[0];
+      if (!cur || (best && best.left < cur.left)) this.aimTarget = best?.slot.id ?? null;
+      return this.aimTarget;
+    },
+    onPath(R, u) {
+      const t = this.target(R);
+      if (u.rarity === 'evolution') return true;
+      if (!t) return u.kind === 'weapon' && u.id !== 'charge';
+      return u.id === t || this.U.EVO_OF[t]?.partner === u.id;
+    },
     // a player who reads the evolution hints: level owned weapons, grab partners of owned weapons
     permScore(R, u) {
       if (u.rarity === 'evolution') return 999;
+      if (this.policy === 'aim' && this.onPath(R, u)) return 500 + this.prio(u.id);
       let s = this.prio(u.id);
       const own = this.Run.slotOf(R, u.id);
       if (own) s += u.kind === 'weapon' ? 30 : 10;
@@ -341,7 +377,7 @@ function botScript() {
         dmg: Object.fromEntries(Object.entries(this.dmg).map(([k, v]) => [k, Math.round(v)])), levelAt: this.levelAt,
         samples: this.samples, picks: this.picks, upgrades: g.upgradeLevels,
         battles: this.battles, counts: this.counts, evos: this.evos, decisions: this.decisions,
-        runTime: Math.round(g.run?.stats?.time ?? 0), slots: g.run?.slots,
+        runTime: Math.round(g.run?.stats?.time ?? 0), slots: g.run?.slots, evoFloors: this.evoFloors,
       };
     },
   };
@@ -385,7 +421,7 @@ function sessionEstimate(r) {
 }
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
-const policies = POLICY === 'all' ? ['human', 'random', 'casual'] : POLICY.split(',');
+const policies = POLICY === 'all' ? ['aim', 'human', 'casual'] : POLICY.split(',');
 const results = [];
 for (const pol of policies) {
   for (let i = 0; i < RUNS; i++) {
@@ -394,7 +430,7 @@ for (const pol of policies) {
     results.push(r);
     const last = r.battles[r.battles.length - 1];
     const end = r.state === 'victory' ? `WIN boss TTK ${last?.bossTTK}s` : r.state === 'gameover' ? `DIED in ${last?.kind}@floor${(last?.floor ?? 0) + 1} t${last?.t}` : `?${r.state}`;
-    console.log(`[${pol} s${r.seed}] ${end} | battles ${r.battles.length} worldTime ${fmt(r.est.battle)} est.session ${fmt(r.est.total)} | kills ${r.kills} combo${r.maxCombo} evos ${r.evos.join(',') || '-'}`);
+    console.log(`[${pol} s${r.seed}] ${end} | battles ${r.battles.length} worldTime ${fmt(r.est.battle)} est.session ${fmt(r.est.total)} | kills ${r.kills} combo${r.maxCombo} evos ${r.evos.map((e, j) => `${e}@f${r.evoFloors[j]}`).join(',') || '-'}`);
     console.log('   ' + r.battles.map((b) => `${b.kind[0].toUpperCase()}${b.floor + 1}:${b.t}s hp${b.hp0}->${b.hp1}/${b.max} lv${b.lv}`).join(' | '));
     console.log('   path', r.decisions.join(','), ' menus', JSON.stringify(r.counts));
     console.log('   build', ['weapon', 'passive'].map((k) => (r.slots?.[k] || []).map((s) => `${s.evo || s.id}${s.evo ? '' : s.lv}`).join(' ')).join(' / '));
@@ -416,6 +452,18 @@ for (const pol of policies) {
     ` | battle avg ${avg(by('battle').map((b) => b.t))}s, elite avg ${avg(by('elite').map((b) => b.t))}s (n${by('elite').length}), boss TTK ${ttk.join(',') || '-'} (avg ${avg(ttk)})` +
     ` | run world time avg ${fmt(avg(rs.map((r) => r.est.battle)))}, est. session avg ${fmt(avg(rs.map((r) => r.est.total)))}` +
     ` | deaths at: ${rs.filter((r) => r.state === 'gameover').map((r) => { const l = r.battles[r.battles.length - 1]; return `${l.kind}${l.floor + 1}`; }).join(',') || '-'}`);
+  // evolutions: "before the boss" = taken on a floor below the boss (all of them are: the boss gives no reward)
+  const evoRuns = rs.filter((r) => r.evoFloors.length);
+  const firstF = evoRuns.map((r) => r.evoFloors[0]);
+  const reached = rs.filter((r) => r.battles.some((b) => b.kind === 'boss'));
+  const reachedEvo = reached.filter((r) => r.evoFloors.length);
+  const ttkOf = (list) => list.filter((r) => r.state === 'victory').map((r) => r.battles[r.battles.length - 1].bossTTK).filter((x) => x != null);
+  const byEvo = {};
+  for (const r of rs.filter((r) => r.state === 'victory')) for (const e of r.evos) (byEvo[e] ??= []).push(r.battles[r.battles.length - 1].bossTTK);
+  console.log(`   evolution: ${evoRuns.length}/${rs.length} runs (${Math.round(100 * evoRuns.length / rs.length)}%), of runs that reached the boss ${reachedEvo.length}/${reached.length}` +
+    ` | first evo floor avg ${avg(firstF)} [${firstF.sort((a, b) => a - b).join(',')}] | evos per run avg ${avg(rs.map((r) => r.evos.length))}` +
+    ` | boss TTK with evo avg ${avg(ttkOf(reachedEvo))}, without ${avg(ttkOf(reached.filter((r) => !r.evoFloors.length)))}` +
+    ` | by evo: ${Object.entries(byEvo).map(([k, v]) => `${k} ${avg(v)}(n${v.length})`).join(', ') || '-'}`);
 }
 await browser.close();
 server.close();
