@@ -37,10 +37,26 @@ python3 -m http.server 8000
 - スモークテスト: `node tests/smoke.mjs [秒] [スクショ.png]`（Playwright が必要）
 
 ## ネムの立ち絵（画像生成）
-`assets/nemu/` の立ち絵・ちびキャラは `colab/nemu_lab.ipynb`（ジョブ待ち受け型）で生成しました。旧版の `colab/nemu_portraits.ipynb` を Google Colab（L4 または T4 GPU）で開き、上から順に実行すると、ネムの立ち絵（7表情・背景透過）を生成して `nemu-art` ブランチにプッシュします。
-ゲームは `assets/nemu/manifest.json` に画像が登録されていればそれを使い、無ければプログラム描画の立ち絵を使います。
+`assets/nemu/` の立ち絵・ちびキャラは `colab/nemu_lab.ipynb`（ジョブ待ち受け型の画像ラボ）で生成しています。
+Claude が `nemu-lab` ブランチに生成の注文（`jobs/*.json`）を置き、Colab がそれを生成して結果（`results/<番号>/`）を返します。
+ノートブックは `tools/mklab.py` から生成しています（`python3 tools/mklab.py` で再生成。直接は編集しないでください）。
 
-[Colab で開く](https://colab.research.google.com/github/shinaaaaa/claude-game/blob/main/colab/nemu_portraits.ipynb)
+**最初の一回だけ：トークンを Colab のシークレットに登録**
+1. GitHub で Fine-grained token を作る（対象: このリポジトリだけ／権限: Contents: Read and write）
+2. Colab の左端の **鍵のアイコン（シークレット）** → 「新しいシークレットを追加」
+3. 名前 `GITHUB_TOKEN`、値にトークンを貼り、**「ノートブックからのアクセス」をオン**
+
+**毎回の使い方**
+1. [Colab で開く](https://colab.research.google.com/github/shinaaaaa/claude-game/blob/main/colab/nemu_lab.ipynb)
+2. **「ランタイム」→「すべてのセルを実行」** を押して、あとは放置（タブは開いたまま）。トークン入力などの操作は不要です。
+3. 止めたいときは、いちばん下のセルの ■ を押します。
+
+- GPU は無料の **T4 で OK**（L4 ならより速い）。T4 では省メモリ設定に自動で切り替わり、メモリ不足になっても設定を下げて自動で再挑戦します。
+- 注文が失敗しても `results/<番号>/error.txt` に記録して次の注文に進みます。動作状況は `status/worker.json` で確認できます。
+- 露骨な表現・子どもに見える絵を避ける指定と枚数・サイズの上限は、注文の内容に関係なく常に適用されます。
+
+ゲームは `assets/nemu/manifest.json` に画像が登録されていればそれを使い、無ければプログラム描画の立ち絵を使います。
+旧版の `colab/nemu_portraits.ipynb`（上から実行すると7表情の立ち絵を `nemu-art` ブランチにプッシュ）も残してあります。
 
 ## ライセンス
 - ソースコード等: [MIT License](LICENSE)

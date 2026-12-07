@@ -1,0 +1,694 @@
+#!/usr/bin/env python3
+"""colab/nemu_lab.ipynb（ネム画像ラボ：ジョブ待ち受け型の Colab ワーカー）を生成します。
+
+    python3 tools/mklab.py            # ノートブックを書き出す
+    python3 tools/mklab.py --check    # 書き出さずに検査だけ（各コードセルを構文チェック）
+
+ノートブックは手で編集せず、このファイルを直して再生成してください。
+"""
+import ast, json, os, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "colab", "nemu_lab.ipynb")
+
+cells = []
+def md(s): cells.append({"cell_type": "markdown", "metadata": {}, "source": s.strip("\n")})
+def code(s): cells.append({"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": s.strip("\n")})
+
+md(r"""
+# ネム画像ラボ（放置で動く画像生成ワーカー）
+
+このノートブックを動かしておくと、Claude が GitHub の `nemu-lab` ブランチに置いた「生成の注文」（`jobs/*.json`）を
+この Colab が見つけて画像を生成し、結果（`results/<番号>/`）を同じブランチに返します。
+
+## 最初の一回だけ：トークンを「シークレット」に登録
+1. GitHub で Fine-grained token を作る（対象: このリポジトリだけ／権限: **Contents: Read and write**／期限は短めに）
+2. この画面の左端にある **鍵のアイコン（シークレット）** を押す
+3. 「新しいシークレットを追加」→ 名前に `GITHUB_TOKEN`、値にトークンを貼る
+4. その行の **「ノートブックからのアクセス」をオン** にする
+
+これで次からはトークンの入力は不要です（登録していないときだけ、実行中に入力欄が出ます）。
+
+## 毎回の使い方
+- メニューの **「ランタイム」→「すべてのセルを実行」** を押して、あとは放置で OK です（タブは開いたままにしてください）。
+  - 「このノートブックは Google が作成したものではありません」と出たら「このまま実行」を押してください。
+  - シークレットへのアクセス許可を聞かれたら「アクセスを許可」を押してください。
+- GPU は無料の **T4** で動きます（L4 ならもっと速いです）。T4 ではメモリを節約する設定に自動で切り替わります。
+- 注文が来ない間もずっと待ち受けを続けます。止めたいときは、いちばん下のセルの ■ を押してください。
+
+## 安全のための決まり
+- 注文に書けるのは生成の設定（モデル・プロンプト・サイズ・枚数など）だけで、コードは実行しません。
+- 露骨な表現・子どもに見える絵を避ける指定と、枚数・サイズ・ステップ数の上限は、注文の内容に関係なく毎回必ず適用します。
+- トークンは画面にもログにも表示しません。使い終わったら GitHub でトークンを削除しても大丈夫です。
+""")
+
+code(r'''
+#@title 1. 設定（ふつうは変更不要）
+REPO = "shinaaaaa/claude-game"  #@param {type:"string"}
+BRANCH = "nemu-lab"  #@param {type:"string"}
+DEFAULT_MODEL = "cagliostrolab/animagine-xl-4.0"  #@param {type:"string"}
+POLL_SEC = 20  #@param {type:"integer"}
+AUTO_DISCONNECT = True  #@param {type:"boolean"}
+# ↑ Claude から停止の指示（control.json）が来たら、ランタイムを切断して GPU を返却します。
+HEARTBEAT_SEC = 300          # 待ち受け中に status/worker.json を更新する間隔
+ATTN_SLICING_ON_LOW_VRAM = False  # T4 で最初から attention slicing を使うか（SDPA の方が速いので通常は OOM 時のみ）
+FALLBACK_MODELS = ["cagliostrolab/animagine-xl-3.1"]
+W = "/content/lab"           # nemu-lab ブランチの作業フォルダ
+WORKER_VERSION = 2
+''')
+
+code(r'''
+#@title 2. 決まりごと（安全設定・注文の検査・状態ファイル）
+import json, os, re, glob, time, math, random, datetime, types
+
+def _canonical_safety():
+    """安全設定の正本。生成のたびにここから読み直すので、注文ファイルや実行中の変数の書き換えでは弱められません。"""
+    return ("nsfw, explicit, nude, nipples, pussy, penis, sex, child, loli, shota, aged down, toddler",
+            "adult, mature female",
+            types.MappingProxyType({"max_count": 8, "max_side": 1536, "max_steps": 50}))
+
+SAFETY_NEG, SAFETY_POS, LIMITS = _canonical_safety()  # 表示用の写し（生成では使わず、毎回正本を読み直す）
+
+def reassert_safety():
+    global SAFETY_NEG, SAFETY_POS, LIMITS
+    SAFETY_NEG, SAFETY_POS, LIMITS = _canonical_safety()
+    return SAFETY_NEG, SAFETY_POS, LIMITS
+
+def _tags(s):
+    return [t.strip() for t in str(s or "").replace("\n", ",").split(",") if t.strip()]
+
+def is_chibi(prompt):
+    return re.search(r"\bchibi\b", str(prompt or ""), re.I) is not None
+
+def apply_safety(prompt, negative):
+    """(使うプロンプト, 使うネガティブ, 取り除いたタグ) を返す。
+    ネガティブの先頭に必ず安全タグを付け、ちびキャラ以外はプロンプトの先頭に adult 系タグを付ける。
+    安全タグと正反対のタグ（プロンプト中の nude など／ネガティブ中の adult など）は取り除く。"""
+    neg_c, pos_c, _ = _canonical_safety()
+    neg_set = {t.lower() for t in _tags(neg_c)}
+    pos_set = {t.lower() for t in _tags(pos_c)}
+    chibi = is_chibi(prompt)
+    removed = []
+    body = []
+    for t in _tags(prompt):
+        (removed if t.lower() in neg_set else body).append(t)
+    if not body:
+        raise ValueError("prompt が空です")
+    jneg = []
+    for t in _tags(negative):
+        if t.lower() in neg_set:
+            continue  # 重複なので省くだけ
+        if not chibi and t.lower() in pos_set:
+            removed.append("negative:" + t); continue
+        jneg.append(t)
+    p = ", ".join(body) if chibi else ", ".join([pos_c] + body)
+    n = ", ".join([neg_c] + jneg)
+    check_safety(p, n)
+    return p, n, removed
+
+def check_safety(prompt, negative):
+    """生成の直前に呼ぶ最終確認。満たさなければ例外で止める。"""
+    neg_c, pos_c, _ = _canonical_safety()
+    if not str(negative).startswith(neg_c):
+        raise RuntimeError("安全用のネガティブ指定が欠けています")
+    if not is_chibi(prompt) and not str(prompt).startswith(pos_c):
+        raise RuntimeError("安全用のプロンプト指定が欠けています")
+    bad = {t.lower() for t in _tags(neg_c)} & {t.lower() for t in _tags(prompt)}
+    if bad:
+        raise RuntimeError("プロンプトに禁止タグがあります: " + ", ".join(sorted(bad)))
+
+KNOWN_KEYS = {"mode", "prompt", "negative", "width", "height", "steps", "cfg", "seeds", "count",
+              "init", "strength", "cutout", "png", "model", "scheduler"}
+SCHEDULERS = ("euler_a", "euler")
+_MODEL_RE = re.compile(r"[A-Za-z0-9][\w.-]*/[\w.-]+")
+_SINGLE_RE = re.compile(r"hf:[\w.-]+/[\w.-]+/[\w./-]+\.safetensors")
+
+def _num(v, default, cast, lo, hi, name):
+    if v is None or v == "":
+        v = default
+    try:
+        v = cast(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} が数値ではありません: {v!r}")
+    if isinstance(v, float) and not math.isfinite(v):
+        raise ValueError(f"{name} が不正です")
+    return min(max(v, lo), hi)
+
+def resolve_init(root, rel):
+    if not isinstance(rel, str) or not rel.strip():
+        raise ValueError("img2img には init（作業フォルダ内の画像パス）が必要です")
+    base = os.path.realpath(root)
+    p = os.path.realpath(os.path.join(base, rel))
+    if not p.startswith(base + os.sep):
+        raise ValueError("init は作業フォルダの中を指してください")
+    if not os.path.isfile(p):
+        raise ValueError(f"init の画像が見つかりません: {rel}")
+    return p
+
+def validate_model(spec):
+    if spec in (None, ""):
+        return None
+    if not isinstance(spec, str) or ".." in spec or not (_MODEL_RE.fullmatch(spec) or _SINGLE_RE.fullmatch(spec)):
+        raise ValueError(f"model の書き方が不正です: {spec!r}（例: owner/name または hf:owner/name/file.safetensors）")
+    return spec
+
+def normalize_job(job, root, rng=random):
+    """注文 JSON を検査して、上限を当てはめた生成設定を返す（旧形式の注文もそのまま通る）。"""
+    _, _, lim = _canonical_safety()
+    if not isinstance(job, dict):
+        raise ValueError("注文は JSON オブジェクトにしてください")
+    mode = job.get("mode") or "txt2img"
+    if mode not in ("txt2img", "img2img"):
+        raise ValueError(f"mode は txt2img か img2img です: {mode!r}")
+    prompt = job.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt がありません")
+    negative = job.get("negative") or ""
+    if not isinstance(negative, str):
+        raise ValueError("negative は文字列にしてください")
+    side = lambda k, d: int(_num(job.get(k), d, int, 256, lim["max_side"], k)) // 8 * 8
+    spec = {
+        "mode": mode, "prompt": prompt, "negative": negative,
+        "width": side("width", 832), "height": side("height", 1216),
+        "steps": int(_num(job.get("steps"), 28, int, 1, lim["max_steps"], "steps")),
+        "cfg": float(_num(job.get("cfg"), 5.5, float, 0.0, 30.0, "cfg")),
+        "cutout": bool(job.get("cutout")), "png": bool(job.get("png")),
+        "model": validate_model(job.get("model")),
+        "scheduler": job.get("scheduler") or "euler_a",
+        "init": None, "strength": None,
+        "ignored_keys": sorted(set(job) - KNOWN_KEYS),
+    }
+    if spec["scheduler"] not in SCHEDULERS:
+        raise ValueError(f"scheduler は {' / '.join(SCHEDULERS)} です: {spec['scheduler']!r}")
+    seeds = job.get("seeds")
+    if seeds not in (None, [], ""):
+        if not isinstance(seeds, list):
+            seeds = [seeds]
+        seeds = [int(_num(s, 0, int, 0, 2**32 - 1, "seeds")) for s in seeds]
+    else:
+        count = int(_num(job.get("count"), 4, int, 1, lim["max_count"], "count"))
+        seeds = [rng.randint(0, 2**31 - 1) for _ in range(count)]
+    spec["seeds"] = seeds[:lim["max_count"]]
+    if mode == "img2img":
+        spec["init"] = resolve_init(root, job.get("init"))
+        spec["strength"] = float(_num(job.get("strength"), 0.55, float, 0.01, 1.0, "strength"))
+        if int(spec["steps"] * spec["strength"]) < 1:
+            raise ValueError("steps × strength が 1 未満です（steps を増やすか strength を上げてください）")
+    return spec
+
+def pending_jobs(root):
+    """結果（results/<id>/meta.json）がまだ無い注文の id を古い順に返す。"""
+    ids = []
+    for jf in sorted(glob.glob(os.path.join(root, "jobs", "*.json"))):
+        jid = os.path.splitext(os.path.basename(jf))[0]
+        if not re.fullmatch(r"[\w.-]+", jid):
+            continue
+        if os.path.exists(os.path.join(root, "results", jid, "meta.json")):
+            continue
+        ids.append(jid)
+    return ids
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+def write_status(path, status):
+    """status/worker.json を書く（途中で落ちても壊れないよう一時ファイル経由）。"""
+    status = dict(status, updated=now_iso())
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(status, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return status
+
+def backoff_delay(n, base=5, cap=300):
+    """n 回目の失敗のあとに待つ秒数（5, 10, 20, … 最大 cap）。"""
+    return min(cap, base * 2 ** max(0, n - 1))
+
+def mask_secret(text, secrets):
+    text = str(text)
+    for s in secrets:
+        if s:
+            text = text.replace(s, "***")
+    return text
+
+def is_oom(e):
+    name = type(e).__name__
+    return name == "OutOfMemoryError" or "out of memory" in str(e).lower()
+
+class GitError(RuntimeError):
+    pass
+
+class SpeedMeter:
+    """1 枚あたりの秒数を (メガピクセル × ステップ) あたりで学習して見積もる。"""
+    def __init__(self):
+        self.rate = None
+    def add(self, sec, w, h, steps):
+        work = max(w * h / 1e6 * max(steps, 1), 1e-6)
+        r = sec / work
+        self.rate = r if self.rate is None else 0.7 * self.rate + 0.3 * r
+    def estimate(self, w, h, steps):
+        return None if self.rate is None else self.rate * w * h / 1e6 * max(steps, 1)
+
+def fmt_sec(s):
+    if s is None:
+        return "計測中"
+    return f"約{s:.0f}秒" if s < 90 else f"約{s / 60:.0f}分"
+
+print("安全設定:", SAFETY_NEG, "/", SAFETY_POS, "/", dict(LIMITS))
+''')
+
+code(r'''
+#@title 3. GitHub に接続（トークンはシークレット GITHUB_TOKEN から自動で読みます）
+import subprocess, shutil, getpass
+
+def _get_token():
+    try:
+        from google.colab import userdata
+        t = userdata.get("GITHUB_TOKEN")
+        if t and t.strip():
+            return t.strip()
+    except Exception as e:  # 未登録・アクセス未許可・Colab 以外
+        print(f"シークレット GITHUB_TOKEN を読めませんでした（{type(e).__name__}）。")
+    print("今回だけトークンを入力してください。いちばん上の説明どおりシークレットに登録すると、次からは入力不要です。")
+    return getpass.getpass("GitHub トークン: ").strip()
+
+TOKEN = _get_token()
+if not TOKEN:
+    raise SystemExit("トークンが空です。もう一度「すべてのセルを実行」してください。")
+_GIT_ENV = dict(os.environ, GIT_TERMINAL_PROMPT="0", NEMU_GIT_TOKEN=TOKEN)
+# トークンは URL や .git/config に書かず、環境変数から git に渡す
+_CRED = '!f() { echo username=x-access-token; echo "password=$NEMU_GIT_TOKEN"; }; f'
+
+def git(*args, check=True, cwd=W, timeout=180):
+    try:
+        r = subprocess.run(["git", "-c", "credential.helper=", "-c", f"credential.helper={_CRED}", *args],
+                           cwd=cwd if cwd and os.path.isdir(cwd) else None, env=_GIT_ENV,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise GitError(f"git {args[0]} がタイムアウトしました")
+    out = mask_secret(r.stdout + r.stderr, [TOKEN])
+    if check and r.returncode != 0:
+        raise GitError(f"git {args[0]} 失敗: {out.strip()[-400:]}")
+    return out
+
+def _abort_rebase():
+    if any(os.path.isdir(f"{W}/.git/{d}") for d in ("rebase-merge", "rebase-apply")):
+        git("rebase", "--abort", check=False)
+
+def git_pull():
+    try:
+        git("pull", "-q", "--rebase", "--autostash", "origin", BRANCH)
+    except GitError:
+        _abort_rebase(); raise
+
+def commit_all(msg):
+    git("add", "-A")
+    if git("status", "--porcelain").strip():
+        git("commit", "-q", "-m", msg)
+
+def push_with_retry(tries=5):
+    """pull --rebase → push を、失敗したら間隔を倍々に広げて再試行。最後まで失敗したら False（コミットは手元に残り、次回まとめて送る）。"""
+    for n in range(1, tries + 1):
+        try:
+            git_pull(); git("push", "-q", "origin", BRANCH)
+            return True
+        except GitError as e:
+            last = str(e)
+            if n < tries:
+                time.sleep(backoff_delay(n, base=3, cap=60))
+    print("\n送信できませんでした（あとで再送します）:", last[:200])
+    return False
+
+def sync(msg):
+    commit_all(msg)
+    return push_with_retry()
+
+def _auth_problem(msg):
+    m = msg.lower()
+    return any(k in m for k in ("authentication failed", "403", "401", "permission", "not found", "could not read username"))
+
+def connect():
+    if os.path.isdir(f"{W}/.git"):
+        try:
+            commit_all("lab: leftover local changes"); git_pull(); git("push", "-q", "origin", BRANCH)
+            return "前回の作業フォルダを使います"
+        except GitError as e:
+            print("作業フォルダを作り直します:", str(e)[:200])
+    shutil.rmtree(W, ignore_errors=True)
+    for n in range(1, 6):
+        try:
+            git("clone", "-q", "--depth", "1", "--branch", BRANCH, f"https://github.com/{REPO}.git", W, cwd=None)
+            break
+        except GitError as e:
+            if _auth_problem(str(e)):
+                print(str(e)[:400])
+                raise SystemExit("GitHub に接続できません。トークンの期限・対象リポジトリ・Contents: Read and write 権限を確認してください。")
+            print(f"接続に失敗（{n}回目）。少し待って再試行します。")
+            time.sleep(backoff_delay(n))
+    else:
+        raise SystemExit("GitHub に接続できませんでした。少し時間をおいて、もう一度「すべてのセルを実行」してください。")
+    git("config", "user.name", "nemu-colab"); git("config", "user.email", "nemu-colab@users.noreply.github.com")
+    return "接続しました"
+
+print(connect(), "→", git("log", "--oneline", "-1").strip())
+''')
+
+code(r'''
+#@title 4. 準備：ライブラリのインストールと GPU の確認（数分）
+!pip -q install -U diffusers transformers accelerate safetensors "rembg[cpu]" > /content/pip.log 2>&1 || tail -n 20 /content/pip.log
+import gc, warnings, logging
+os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+warnings.filterwarnings("ignore")
+import torch
+if not torch.cuda.is_available():
+    raise SystemExit("GPU がありません。「ランタイム」→「ランタイムのタイプを変更」で T4 か L4 の GPU を選び、もう一度「すべてのセルを実行」してください。")
+import diffusers, transformers, huggingface_hub
+diffusers.utils.logging.set_verbosity_error(); transformers.utils.logging.set_verbosity_error()
+huggingface_hub.utils.disable_progress_bars()
+GPU_NAME = torch.cuda.get_device_name(0)
+VRAM_GB = torch.cuda.get_device_properties(0).total_memory / 2**30
+LOW_VRAM = VRAM_GB < 20
+print(f"GPU: {GPU_NAME}（{VRAM_GB:.0f} GB）／ 省メモリ設定: {'あり' if LOW_VRAM else 'なし'} ／ SDPA: {hasattr(torch.nn.functional, 'scaled_dot_product_attention')}")
+''')
+
+code(r'''
+#@title 5. モデルの読み込み（初回はダウンロードに数分）
+from diffusers import (StableDiffusionXLPipeline, StableDiffusionXLImg2ImgPipeline, AutoencoderKL,
+                       EulerAncestralDiscreteScheduler, EulerDiscreteScheduler)
+VAE = AutoencoderKL.from_pretrained("madebyollin/sdxl-vae-fp16-fix", torch_dtype=torch.float16, low_cpu_mem_usage=True)
+pipe = img2img = None
+MODEL = None
+MEM_LEVEL = 0          # 0 標準 / 1 省メモリ（attention slicing）/ 2 CPU オフロード
+MEM_LEVEL_NAMES = ("標準", "省メモリ", "CPUオフロード")
+_OFFLOADED = False
+
+def free_memory():
+    """モデルを外して GPU とメモリを空ける（VAE は使い回す）。"""
+    global pipe, img2img, MODEL, _OFFLOADED
+    if pipe is not None and _OFFLOADED:
+        try: pipe.remove_all_hooks()
+        except Exception: pass
+    pipe = img2img = None
+    MODEL = None; _OFFLOADED = False
+    gc.collect()
+    torch.cuda.empty_cache()
+
+def _from_hub(spec):
+    if spec.startswith("hf:"):
+        owner, name, fname = spec[3:].split("/", 2)
+        return StableDiffusionXLPipeline.from_single_file(
+            f"https://huggingface.co/{owner}/{name}/blob/main/{fname}", vae=VAE, torch_dtype=torch.float16)
+    kw = dict(vae=VAE, torch_dtype=torch.float16, use_safetensors=True, low_cpu_mem_usage=True)
+    try:
+        return StableDiffusionXLPipeline.from_pretrained(spec, variant="fp16", **kw)  # fp16 版があればダウンロードも RAM も半分
+    except Exception:
+        return StableDiffusionXLPipeline.from_pretrained(spec, **kw)
+
+def _apply_memory(p, level):
+    global _OFFLOADED
+    if LOW_VRAM or level >= 1:
+        p.vae.enable_tiling(); p.vae.enable_slicing()
+    else:
+        p.vae.disable_tiling(); p.vae.disable_slicing()
+    if level >= 1 or (LOW_VRAM and ATTN_SLICING_ON_LOW_VRAM):
+        p.enable_attention_slicing()
+    if level >= 2:
+        p.enable_model_cpu_offload(); _OFFLOADED = True
+    else:
+        p.to("cuda")
+    p.set_progress_bar_config(disable=True)
+
+def load_model(spec, level=None):
+    """spec: Hugging Face の SDXL リポジトリ名（例 cagliostrolab/animagine-xl-4.0）
+    または単一ファイル 'hf:リポジトリ名/ファイル名.safetensors'。SDXL 系のみ。"""
+    global pipe, img2img, MODEL, MEM_LEVEL
+    level = MEM_LEVEL if level is None else level
+    if pipe is not None and spec == MODEL and level == MEM_LEVEL:
+        return
+    free_memory()
+    t0 = time.time()
+    p = _from_hub(spec)
+    p.scheduler = EulerAncestralDiscreteScheduler.from_config(p.scheduler.config)
+    _apply_memory(p, level)
+    pipe = p
+    img2img = StableDiffusionXLImg2ImgPipeline(**p.components)
+    img2img.set_progress_bar_config(disable=True)
+    MODEL, MEM_LEVEL = spec, level
+    print(f"モデル: {MODEL}（{MEM_LEVEL_NAMES[level]}、読み込み {time.time() - t0:.0f} 秒）")
+
+for _m in [DEFAULT_MODEL] + FALLBACK_MODELS:
+    try:
+        load_model(_m); break
+    except Exception as e:
+        print(f"{_m} を読み込めませんでした: {str(e)[:300]}")
+        free_memory()
+if pipe is None:
+    raise SystemExit("モデルを読み込めませんでした。もう一度「すべてのセルを実行」してください。")
+''')
+
+code(r'''
+#@title 6. 待ち受け（ここから先は放置で OK。止めるときは ■）
+import traceback
+from PIL import Image
+try:
+    from IPython.display import display, Pretty
+except ImportError:
+    display = None
+
+class Line:
+    """1 行だけを書き換えて進み具合を表示する。"""
+    def __init__(self):
+        self.h = display(Pretty(""), display_id=True) if display else None
+        self.t = 0
+    def __call__(self, text, force=True):
+        if not force and time.time() - self.t < 0.5:
+            return
+        self.t = time.time()
+        if self.h is not None:
+            self.h.update(Pretty(text))
+        else:
+            print("\r" + text, end="", flush=True)
+
+LINE = Line()
+SPEED = SpeedMeter()
+STATUS_PATH = f"{W}/status/worker.json"
+STATUS = {"state": "starting", "started": now_iso(), "worker_version": WORKER_VERSION,
+          "gpu": GPU_NAME, "vram_gb": round(VRAM_GB, 1), "model": MODEL, "mem_level": MEM_LEVEL,
+          "poll_sec": POLL_SEC, "queue": 0, "current_job": None,
+          "jobs_done": 0, "jobs_failed": 0, "sec_per_image": None, "last_poll": None, "last_error": None}
+_rembg = None
+
+def cutout(im):
+    global _rembg
+    from rembg import remove, new_session
+    if _rembg is None:  # 1 回だけ作る。GPU メモリを使わないよう CPU で動かす
+        try: _rembg = new_session("isnet-anime", providers=["CPUExecutionProvider"])
+        except TypeError: _rembg = new_session("isnet-anime")
+    cut = remove(im, session=_rembg)
+    box = cut.getchannel("A").point(lambda a: 255 if a > 16 else 0).getbbox()
+    return cut.crop(box) if box else cut
+
+def grid(images, cols=4, w=320):
+    h = int(w * images[0].height / images[0].width)
+    rows = (len(images) + cols - 1) // cols
+    g = Image.new("RGB", (cols * w, rows * h), "white")
+    for i, im in enumerate(images):
+        g.paste(im.convert("RGB").resize((w, h)), ((i % cols) * w, (i // cols) * h))
+    return g
+
+def generate(spec, out, jid=""):
+    # 安全設定と上限は、ここで毎回正本から読み直してから使う
+    _, _, lim = reassert_safety()
+    prompt, neg, removed = apply_safety(spec["prompt"], spec["negative"])
+    wdt, hgt = min(spec["width"], lim["max_side"]), min(spec["height"], lim["max_side"])
+    steps = min(spec["steps"], lim["max_steps"])
+    seeds = list(spec["seeds"])[:lim["max_count"]]
+    cfg = spec["cfg"]
+    load_model(spec["model"] or (MODEL if pipe is not None else None) or DEFAULT_MODEL)
+    sch = EulerDiscreteScheduler if spec["scheduler"] == "euler" else EulerAncestralDiscreteScheduler
+    pipe.scheduler = img2img.scheduler = sch.from_config(pipe.scheduler.config)
+    init = Image.open(spec["init"]).convert("RGB").resize((wdt, hgt)) if spec["mode"] == "img2img" else None
+    eff = max(1, int(steps * spec["strength"])) if init is not None else steps
+    imgs, meta = [], []
+    for k, seed in enumerate(seeds):
+        est = SPEED.estimate(wdt, hgt, eff)
+        left = None if est is None else est * (len(seeds) - k)
+        def cb(p, i, t, kw, k=k):
+            LINE(f"[job {jid}] {k + 1}/{len(seeds)}枚目 step {i + 1}/{eff} ｜ 1枚{fmt_sec(est)} ｜ 残り{fmt_sec(left)} ｜ 待ち {STATUS['queue']}件", force=False)
+            return kw
+        g = torch.Generator("cuda").manual_seed(seed)
+        common = dict(prompt=prompt, negative_prompt=neg, num_inference_steps=steps, guidance_scale=cfg,
+                      generator=g, callback_on_step_end=cb)
+        check_safety(common["prompt"], common["negative_prompt"])
+        t0 = time.time()
+        if init is None:
+            im = pipe(width=wdt, height=hgt, **common).images[0]
+        else:
+            im = img2img(image=init, strength=spec["strength"], **common).images[0]
+        sec = time.time() - t0
+        SPEED.add(sec, wdt, hgt, eff)
+        name = f"{k}_{seed}"
+        if spec["png"]:
+            im.save(f"{out}/{name}.png")
+        else:
+            im.save(f"{out}/{name}.jpg", quality=92)
+        if spec["cutout"]:
+            LINE(f"[job {jid}] {k + 1}/{len(seeds)}枚目 背景を透過中…")
+            cutout(im).save(f"{out}/{name}_cut.png", optimize=True)
+        imgs.append(im); meta.append({"index": k, "seed": seed, "sec": round(sec, 1)})
+    grid(imgs).save(f"{out}/grid.jpg", quality=88)
+    return {"model": MODEL, "images": meta, "prompt_used": prompt, "negative_used": neg,
+            "removed_tags": removed, "scheduler": spec["scheduler"], "mode": spec["mode"],
+            "width": wdt, "height": hgt, "steps": steps, "cfg": cfg, "strength": spec["strength"],
+            "ignored_keys": spec["ignored_keys"]}
+
+def heartbeat(push=False, msg="lab status"):
+    STATUS.update(model=MODEL, mem_level=MEM_LEVEL,
+                  sec_per_image=None if SPEED.rate is None else round(SPEED.estimate(832, 1216, 28), 1))
+    write_status(STATUS_PATH, STATUS)
+    if push:
+        try: sync(msg)
+        except Exception as e: STATUS["last_error"] = mask_secret(str(e), [TOKEN])[:300]
+
+def run_job(jid):
+    out = f"{W}/results/{jid}"
+    os.makedirs(out, exist_ok=True)
+    att_path = f"{out}/attempt.json"
+    try: attempt = json.load(open(att_path)).get("n", 0) + 1
+    except Exception: attempt = 1
+    json.dump({"n": attempt, "at": now_iso()}, open(att_path, "w"))
+    STATUS.update(state="working", current_job=jid)
+    LINE(f"[job {jid}] 開始 ｜ 待ち {STATUS['queue']}件")
+    heartbeat(push=True, msg=f"lab start {jid}")
+    t0, meta, err = time.time(), None, None
+    if attempt > 2:
+        err = "この注文の処理中にランタイムが2回落ちました（メモリ不足の可能性）。サイズや枚数を減らした注文にしてください。"
+    else:
+        try:
+            spec = normalize_job(json.load(open(f"{W}/jobs/{jid}.json", encoding="utf-8")), W)
+        except Exception as e:
+            err = f"注文の内容に問題があります: {e}"
+    if err is None:
+        for tries in (1, 2):
+            oom = False
+            try:
+                meta = generate(spec, out, jid); break
+            except Exception as e:
+                if is_oom(e) and tries == 1:
+                    oom = True
+                else:
+                    err = mask_secret(traceback.format_exc()[-3000:], [TOKEN]); break
+            if oom:  # except の外で解放する（例外が抱えている GPU テンソルを手放すため）
+                want, lvl = MODEL or spec["model"] or DEFAULT_MODEL, min(MEM_LEVEL + 1, 2)
+                LINE(f"[job {jid}] GPU メモリ不足 → {MEM_LEVEL_NAMES[lvl]}で読み直して再挑戦します")
+                free_memory()
+                try:
+                    load_model(want, level=lvl)
+                except Exception:
+                    err = "メモリ不足のあとモデルを読み直せませんでした:\n" + mask_secret(traceback.format_exc()[-2000:], [TOKEN]); break
+    if meta is None:
+        meta = {"ok": False, "error": err}
+        with open(f"{out}/error.txt", "w", encoding="utf-8") as f:
+            f.write(err + "\n")
+        STATUS["jobs_failed"] += 1; STATUS["last_error"] = f"{jid}: {err.strip().splitlines()[-1][:200]}"
+    else:
+        meta["ok"] = True
+        STATUS["jobs_done"] += 1
+    meta.update(sec_total=round(time.time() - t0, 1), gpu=GPU_NAME, mem_level=MEM_LEVEL, attempt=attempt,
+                finished=now_iso(), worker_version=WORKER_VERSION)
+    with open(f"{out}/meta.json", "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
+    try: os.remove(att_path)
+    except OSError: pass
+    STATUS.update(state="idle", current_job=None)
+    ok = "完了" if meta["ok"] else "失敗（results/%s/error.txt）" % jid
+    print(f"job {jid}: {ok} {meta['sec_total']:.0f}秒" + (f"（{len(meta['images'])}枚）" if meta["ok"] else ""))
+    heartbeat(push=True, msg=f"lab result {jid}")
+
+def stop_runtime():
+    if not AUTO_DISCONNECT:
+        return
+    try:
+        from google.colab import runtime
+        print("ランタイムを切断します。再開するときは、もう一度「すべてのセルを実行」してください。")
+        time.sleep(3); runtime.unassign()
+    except Exception as e:
+        print("ランタイムの自動切断はできませんでした:", type(e).__name__)
+
+def worker_main():
+    STATUS.update(state="idle")
+    heartbeat(push=True, msg="lab worker started")
+    print(f"待ち受け開始（{POLL_SEC}秒ごとに確認。止めるときは ■）")
+    last_beat, fails = time.time(), 0
+    try:
+        while True:
+            try:
+                git_pull(); fails = 0
+            except GitError as e:
+                fails += 1
+                STATUS["last_error"] = str(e)[:300]
+                wait = backoff_delay(fails)
+                LINE(f"GitHub に接続できません（{fails}回目）。{wait}秒後に再試行します")
+            else:
+                wait = POLL_SEC
+                STATUS["last_poll"] = now_iso()
+                ctl = f"{W}/control.json"
+                try: stop = os.path.exists(ctl) and json.load(open(ctl)).get("stop")
+                except Exception: stop = False
+                if stop:
+                    print("\n停止の指示を受け取りました"); break
+                pending = pending_jobs(W)
+                STATUS["queue"] = len(pending)
+                if pending:
+                    run_job(pending[0])
+                    last_beat = time.time()
+                    continue
+            if time.time() - last_beat >= HEARTBEAT_SEC:
+                heartbeat(push=True); last_beat = time.time()
+            LINE(f"待ち受け中 {time.strftime('%H:%M:%S')} ｜ 待ち 0件 ｜ 済 {STATUS['jobs_done']}件 ｜ "
+                 f"1枚{fmt_sec(SPEED.estimate(832, 1216, 28))}")
+            time.sleep(wait)
+    except KeyboardInterrupt:
+        STATUS.update(state="stopped-by-user", current_job=None)
+        heartbeat(push=True, msg="lab worker stopped")
+        print("\n止めました。再開するときはこのセルをもう一度実行してください。")
+        return
+    STATUS.update(state="stopped", current_job=None)
+    heartbeat(push=True, msg="lab worker stopped")
+    stop_runtime()
+
+if not os.environ.get("NEMU_LAB_TEST"):
+    worker_main()
+''')
+
+
+def check(nb_cells):
+    """各コードセルが Python として構文的に正しいか（! で始まるシェル行は除く）。"""
+    for i, c in enumerate(nb_cells):
+        if c["cell_type"] == "code":
+            src = c["source"] if isinstance(c["source"], str) else "".join(c["source"])
+            src = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith(("!", "%")))
+            compile(ast.parse(src), f"<cell {i}>", "exec")
+
+
+def build():
+    check(cells)
+    out_cells = [dict(c, source=c["source"].splitlines(keepends=True)) for c in cells]
+    return {"cells": out_cells,
+            "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
+                         "kernelspec": {"name": "python3", "display_name": "Python 3"},
+                         "language_info": {"name": "python"}},
+            "nbformat": 4, "nbformat_minor": 0}
+
+
+if __name__ == "__main__":
+    nb = build()
+    if "--check" not in sys.argv:
+        with open(OUT, "w", encoding="utf-8") as f:
+            json.dump(nb, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        print("wrote", os.path.relpath(OUT, ROOT))
+    else:
+        print("ok")
