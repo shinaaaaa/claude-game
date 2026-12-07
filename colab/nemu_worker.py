@@ -13,7 +13,7 @@ Colab CLI（https://github.com/googlecolab/google-colab-cli）で動かします
 - GitHub トークンは /content/nemu_token（読み込んだらすぐ削除）か、環境変数 NEMU_GITHUB_TOKEN から読みます。
   画面にもログにも表示しません。
 - 設定は環境変数 NEMU_REPO / NEMU_BRANCH / NEMU_MODEL / NEMU_POLL_SEC で上書きできます。
-- 終了コード: 0 = 停止の指示（control.json）で止まった / 3 = トークンの問題 / 4 = GPU が無い / 1 = そのほかのエラー
+- 終了コード: 0 = 停止の指示（control.json）で止まった / 3 = トークンの問題 / 4 = GPU が無い / 5 = 再起動の指示 / 1 = そのほかのエラー
 - colab exec は一定時間なにも出力が無いと打ち切るので、待ち受け中も約 50 秒ごとに短い 1 行を出します。
   本体が 30 分以上まったく進まないときはその 1 行も止め、打ち切り → 作り直しにつなげます。
 """
@@ -58,7 +58,7 @@ SKIP_INSTALL = os.environ.get("NEMU_SKIP_INSTALL") == "1"  # ライブラリが�
 import json, os, sys, re, glob, time, math, random, datetime, types
 
 # 終了コード（CLI 版で tools/colab-wsl/run.sh が見分ける）
-EXIT_STOPPED, EXIT_ERROR, EXIT_AUTH, EXIT_NO_GPU, EXIT_INTERRUPTED = 0, 1, 3, 4, 130
+EXIT_STOPPED, EXIT_ERROR, EXIT_AUTH, EXIT_NO_GPU, EXIT_INTERRUPTED, EXIT_RESTART = 0, 1, 3, 4, 130, 5
 RETRY_HINT = "自動で再試行します" if HEADLESS else "もう一度「すべてのセルを実行」してください"
 
 def fatal(msg, code=EXIT_ERROR):
@@ -680,12 +680,22 @@ def stop_runtime():
     except Exception as e:
         print("ランタイムの自動切断はできませんでした:", type(e).__name__)
 
+def read_control():
+    """nemu-lab ブランチの control.json を読む。{"stop": true} で停止、{"restart": "<任意の新しい値>", "gpu": "L4"} で作り直し（CLI 版のみ）。"""
+    try:
+        with open(f"{W}/control.json") as f:
+            c = json.load(f)
+        return c if isinstance(c, dict) else {}
+    except Exception:
+        return {}
+
 def worker_main():
     """待ち受けを続ける。停止の指示で止まったら "stopped"、■（Ctrl+C）で止めたら "interrupted" を返す。"""
     STATUS.update(state="idle")
     heartbeat(push=True, msg="lab worker started")
     print(f"待ち受け開始（{POLL_SEC}秒ごとに確認。止めるときは {'Ctrl+C' if HEADLESS else '■'}）", flush=True)
     last_beat, fails = time.time(), 0
+    restart_seen = read_control().get("restart")  # 起動前からある再起動の指示は済んだものとして扱う
     try:
         while True:
             try:
@@ -698,11 +708,17 @@ def worker_main():
             else:
                 wait = POLL_SEC
                 STATUS["last_poll"] = now_iso()
-                ctl = f"{W}/control.json"
-                try: stop = os.path.exists(ctl) and json.load(open(ctl)).get("stop")
-                except Exception: stop = False
-                if stop:
+                ctl = read_control()
+                if ctl.get("stop"):
                     print("\n停止の指示を受け取りました"); break
+                if HEADLESS and ctl.get("restart") and ctl.get("restart") != restart_seen:
+                    gpu = str(ctl.get("gpu") or "").upper()
+                    gpu = gpu if gpu in ("T4", "L4", "A100", "H100", "G4") else ""
+                    STATUS.update(state="restarting", current_job=None)
+                    heartbeat(push=True, msg="lab worker restarting")
+                    print(f"\n再起動の指示を受け取りました（GPU: {gpu or 'そのまま'}）", flush=True)
+                    print(f"NEMU_RESTART gpu={gpu}", flush=True)
+                    return "restart"
                 pending = pending_jobs(W)
                 STATUS["queue"] = len(pending)
                 if pending:
@@ -736,7 +752,7 @@ def headless_main():
         raise SystemExit(EXIT_ERROR)
     finally:
         _HB_STOP.set()
-    raise SystemExit(EXIT_INTERRUPTED if why == "interrupted" else EXIT_STOPPED)
+    raise SystemExit({"interrupted": EXIT_INTERRUPTED, "restart": EXIT_RESTART}.get(why, EXIT_STOPPED))
 
 if not os.environ.get("NEMU_LAB_TEST"):
     headless_main()

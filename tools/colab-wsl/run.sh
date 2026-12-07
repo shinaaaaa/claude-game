@@ -38,7 +38,9 @@ log() { printf '%s %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"; }
 colab_cmd() {
   if [[ "${NEMU_DRY_RUN:-0}" == 1 ]]; then
     echo "[dry-run] colab $*"
-    case "${1:-}" in exec) sleep 1; return "${NEMU_DRY_EXEC_RC:-1}";; esac
+    case "${1:-}" in exec) sleep 1
+      [[ "${NEMU_DRY_EXEC_RC:-1}" == 5 ]] && echo "NEMU_RESTART gpu=L4"
+      return "${NEMU_DRY_EXEC_RC:-1}";; esac
     return 0
   fi
   colab "$@"
@@ -108,7 +110,18 @@ provision() {
   return 1
 }
 
+update_repo() {
+  # Claude が直したワーカーを次の起動から使えるように、手元のリポジトリを最新にする（失敗しても続ける）
+  [[ "${NEMU_DRY_RUN:-0}" == 1 || "${NEMU_NO_PULL:-0}" == 1 ]] && return 0
+  if git -C "$REPO_DIR" pull --ff-only -q </dev/null >>"$LOG" 2>&1; then
+    log "リポジトリを最新にしました（$(git -C "$REPO_DIR" log --oneline -1 | cut -c1-60)）。"
+  else
+    log "リポジトリの更新に失敗しました（手元の版で続けます）。"
+  fi
+}
+
 run_once() {
+  update_repo
   provision || return 10
   if ! colab_cmd upload -s "$SESSION" "$TOKEN_FILE" "$REMOTE_TOKEN" </dev/null >>"$LOG" 2>&1; then
     log "トークンを VM に送れませんでした。"
@@ -154,6 +167,9 @@ cmd_run() {
     [[ -e "$STOPFILE" ]] && break
     case $rc in
       0)   log "停止の指示（control.json）で止まりました。"; break ;;
+      5)   g="$(grep -o 'NEMU_RESTART gpu=[A-Z0-9]*' "$LOG" | tail -n 1 | cut -d= -f2)"
+           [[ -n "$g" ]] && GPU="$g"
+           log "再起動の指示で作り直します（GPU $GPU）。"; delay=30; continue ;;
       3)   log "GitHub トークンが使えません（期限切れ・権限不足）。「$0 token」で入れ直してから再起動してください。"; break ;;
       10)  log "GPU を確保できませんでした。" ;;
       130) log "ワーカーが中断されました。" ;;
