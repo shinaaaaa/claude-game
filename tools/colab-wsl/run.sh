@@ -12,6 +12,7 @@
 # 返却するのは「run.sh stop」か、Claude からの停止の指示のときだけです。
 #
 # 環境変数: NEMU_GPU（既定: 確保中の GPU、無ければ T4。L4 なら L4 → だめなら T4）、NEMU_EXEC_TIMEOUT（無出力で打ち切る秒数。既定 1200）、
+#           NEMU_PREFER_GPU（既定 L4。T4 などで動いている間は 30 分ごとに取りにいき、取れたら乗り換える。空で無効）、
 #           NEMU_DRY_RUN=1（colab を呼ばずに流れだけ確認）
 set -uo pipefail
 
@@ -22,6 +23,8 @@ WORKER="$REPO_DIR/colab/nemu_worker.py"
 LAUNCHER="$REPO_DIR/colab/nemu_launch.py"
 WANT_GPU="${NEMU_GPU:-}"   # 空なら: 引き継いだ GPU のまま、無ければ T4
 EXEC_TIMEOUT="${NEMU_EXEC_TIMEOUT:-1200}"
+PREFER_GPU="${NEMU_PREFER_GPU-L4}"            # これ以外の GPU で動いている間は、ときどきこれを取りにいく（空なら取りにいかない）
+UPGRADE_EVERY="${NEMU_UPGRADE_EVERY:-1800}"   # 取りにいく間隔（秒）
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/nemu-lab"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nemu-lab"
 TOKEN_FILE="$CONF_DIR/token"
@@ -178,6 +181,25 @@ switch_gpu() {
   fi
 }
 
+try_upgrade() {
+  # 希望の GPU（L4）以外で動いている間、一定間隔で取りにいく。取れたときだけ今の GPU を返して乗り換える。
+  # 作業中だった注文は結果がまだ無いので、新しい GPU で自動的にやり直される。
+  [[ -z "$PREFER_GPU" || "${VM_GPU^^}" == "${PREFER_GPU^^}" || -z "$VM_SESSION" ]] && return 1
+  local stamp="$STATE_DIR/upgrade.last" now; now=$(date +%s)
+  [[ -f "$stamp" ]] && (( now - $(stat -c %Y "$stamp") < UPGRADE_EVERY )) && return 1
+  touch "$stamp"
+  local s old_s="$VM_SESSION" old_g="$VM_GPU"
+  s="$(other_session "$VM_SESSION")"
+  if try_new "$s" "${PREFER_GPU^^}"; then
+    colab_cmd stop -s "$old_s" </dev/null >>"$LOG" 2>&1 || true
+    save_vm "$s" "${PREFER_GPU^^}"
+    log "GPU を $old_g → ${PREFER_GPU^^} に乗り換えました。ワーカーを新しい GPU で起動し直します。"
+    return 0
+  fi
+  log "${PREFER_GPU^^} はまだ混んでいます。$old_g のまま続けて、$(( UPGRADE_EVERY / 60 )) 分後にまた試します。"
+  return 1
+}
+
 update_repo() {
   # Claude が直したワーカーを次の実行から使えるように、手元のリポジトリを最新にする（失敗しても続ける）
   [[ "${NEMU_DRY_RUN:-0}" == 1 || "${NEMU_NO_PULL:-0}" == 1 ]] && return 0
@@ -234,6 +256,11 @@ run_worker() {
   # 見張り: 出力がまったく来ないまま長く経ったら（固まった接続）、打ち切ってつなぎ直す
   while kill -0 "$epid" 2>/dev/null; do
     sleep 5
+    if try_upgrade; then
+      kill "$epid" 2>/dev/null; sleep 5; kill -9 "$epid" 2>/dev/null
+      wait "$epid" 2>/dev/null
+      return 20
+    fi
     if (( $(date +%s) - $(stat -c %Y "$BEAT") > EXEC_TIMEOUT + 300 )); then
       echo "$(date '+%F %T') ワーカーからの応答が $(( (EXEC_TIMEOUT + 300) / 60 )) 分ありません。接続をやり直します。" | tee -a "$LOG" "$WORKLOG"
       kill "$epid" 2>/dev/null; sleep 10; kill -9 "$epid" 2>/dev/null
@@ -291,7 +318,7 @@ cmd_run() {
   rotate_logs
   trap on_signal INT TERM HUP
   load_vm
-  [[ -z "$WANT_GPU" ]] && WANT_GPU="${VM_GPU:-T4}"
+  [[ -z "$WANT_GPU" ]] && WANT_GPU="${VM_GPU:-${PREFER_GPU:-T4}}"
   log "=== 起動（希望 GPU $WANT_GPU）。作業録: $WORKLOG ==="
   if [[ -n "$VM_SESSION" ]]; then
     if vm_alive; then log "前回確保した GPU（$VM_GPU）を引き継ぎます。"
@@ -320,6 +347,7 @@ cmd_run() {
     case $rc in
       0)  log "Claude から停止の指示が来ました。"; touch "$STOPFILE"; break ;;
       3)  wait_token_change; continue ;;
+      20) load_vm; WANT_GPU="$VM_GPU"; continue ;;
       4)  log "この VM では GPU が使えませんでした。確保し直します。"; release_vm; continue ;;
       5)  g="$(grep -o 'NEMU_RESTART gpu=[A-Z0-9]*' "$LOG" | tail -n 1 | cut -d= -f2)"
           log "Claude から再起動の指示が来ました。"
