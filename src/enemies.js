@@ -997,18 +997,39 @@ function paintRim(g, type, r, kind) {
   g.globalAlpha = 1;
 }
 
-/** 敵弾を原点に +x 向きで描く：紅の芯＋暗い縁の涙、丸い頭が進行方向・尖った尾が後ろ、頭に淡い芯 */
+/** 敵弾の大きさ（焼き込みの箱）：体の外半径と尾の長さ */
+function bulletExtent(r) {
+  const R = r + 2;
+  return { R, spike: R * 1.38, tail: R * 3.1 };
+}
+
+/** 敵弾を原点に +x 向きで描く。「危険」の形：とげとげの紅の実（8 本のとげ）＋後ろへ伸びる鋭い尾、
+ *  暗い縁、芯の暗い輪と淡い芯。ネムの攻撃（丸い光・4 点のきらめき）や拾うもの（ミントの宝石）とは形も色も違う。 */
 function paintBullet(g, r) {
-  const R = r + 2, tail = r * 2.8 + 3;
-  g.lineJoin = 'round';
+  const { R, spike, tail } = bulletExtent(r);
+  g.lineJoin = 'miter'; g.miterLimit = 3;
+  // 尾（鋭い三角）
   g.beginPath();
-  g.arc(0, 0, R, -Math.PI / 2, Math.PI / 2);
-  g.lineTo(-tail, 0);
-  g.closePath();
-  g.globalAlpha = 0.9; g.strokeStyle = DANGER_INK; g.lineWidth = 3.5; g.stroke();
+  g.moveTo(-tail, 0); g.lineTo(-R * 0.2, -R * 0.78); g.lineTo(-R * 0.2, R * 0.78); g.closePath();
+  g.globalAlpha = 0.95; g.strokeStyle = DANGER_INK; g.lineWidth = 3; g.stroke();
   g.globalAlpha = 1; g.fillStyle = DANGER; g.fill();
-  g.fillStyle = DANGER_HOT;
-  g.beginPath(); g.arc(r * 0.2, 0, r * 0.42, 0, TAU); g.fill();
+  // とげとげの体（8 本、前のとげは少し長い）
+  const n = 8;
+  g.beginPath();
+  for (let i = 0; i < n * 2; i++) {
+    const a = (i / (n * 2)) * TAU;
+    const rr = i % 2 ? R * 0.92 : (i === 0 ? spike * 1.08 : spike);
+    const x = Math.cos(a) * rr, y = Math.sin(a) * rr;
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  }
+  g.closePath();
+  g.strokeStyle = DANGER_INK; g.lineWidth = 3.4; g.stroke();
+  g.fillStyle = DANGER; g.fill();
+  // 芯の暗い輪＋淡い芯
+  g.beginPath(); g.arc(0, 0, R * 0.56, 0, TAU);
+  g.fillStyle = DANGER_INK; g.fill();
+  g.beginPath(); g.arc(0, 0, R * 0.34, 0, TAU);
+  g.fillStyle = DANGER_HOT; g.fill();
 }
 
 /**
@@ -1092,7 +1113,7 @@ export const ENEMY_ART = {
   INK, INK_L, INK_D, EYE, WHITE, DANGER, DANGER_HOT, DANGER_INK, CLOCK_HAND,
   DEFS, FUR_TIERS,
   drawSheep, drawEyeCloud, drawCrescent, drawWeepstar, drawClock, drawFurball, clockHands,
-  paintRim, paintBullet, rimExtent, rimPose,
+  paintRim, paintBullet, bulletExtent, rimExtent, rimPose,
 };
 
 // ---------------------------------------------------------------------------

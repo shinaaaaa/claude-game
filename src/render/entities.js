@@ -9,7 +9,10 @@ import { drawNemuVector } from '../characters.js';
 
 const TAU = Math.PI * 2;
 const frac = (v) => v - Math.floor(v);
-const C_LAV = 0xcbb8f0, C_GOLD = 0xfff6d8, C_BLUE = 0xbfe3ff;
+// ネムの攻撃の色（ラベンダー・白・桃。加算の光）。危険の紅や拾うもののミントは使わない
+const C_LAV = 0xcbb8f0, C_VIO = 0xa98bff, C_PINK = 0xff9fd0, C_WHITE = 0xfbf7ff;
+const C_MINT = 0x5fe3c0;
+const GOLD_RING = '255,233,168';
 const HAND = parseInt(ART.CLOCK_HAND.slice(1), 16);
 const DANGER = parseInt(ART.DANGER.slice(1), 16);
 
@@ -127,17 +130,38 @@ export class PickupView {
     const T = this.T, B = this.batch;
     B.begin();
     const cam = game.camera, hw = game.width / 2 + 40, hh = game.height / 2 + 40;
+    const p = game.player;
+    const vis = this._vis || (this._vis = []);
+    vis.length = 0;
     for (const k of game.pickups) {
       if (k.dead) continue;
       if (Math.abs(k.x - cam.x) > hw || Math.abs(k.y - cam.y) > hh) continue;
-      const bob = Math.sin(k.phase) * 2;
+      vis.push(k);
+    }
+    // 1) 吸い寄せられている宝石のミントの尾（宝石より下）
+    for (const k of vis) {
+      if (!k.attracted || !p) continue;
+      const dx = p.x - k.x, dy = p.y - k.y;
+      const len = Math.min(46, 8 + (k.speed || 0) * 0.035);
+      const w = k.kind === 'heal' ? 10 : (k.r || 5) * 1.3;
+      B.putA(T.streak, k.x, k.y, 1, 0.5, len / 128, w / 8, Math.atan2(dy, dx), packColor(C_MINT, 0.55));
+    }
+    // 2) 宝石・回復（ゆっくり上下にゆれる）＋ときどき光るきらり
+    for (const k of vis) {
+      const bob = Math.sin(k.phase * 0.55) * 2.2;
       if (k.kind === 'heal') {
         const v = k.variant === 1 ? 1 : 0;
         const f = v === 0 ? Math.round(frac(k.phase / TAU) * HEAL_F) % HEAL_F : 0;
         B.put(T.heal[v][f], k.x, k.y + bob);
       } else {
-        const tw = 0.85 + Math.sin(k.phase * 1.7) * 0.15;
-        B.put(T.xp[k.tier ?? 0], k.x, k.y + bob, tw, tw);
+        const tier = k.tier ?? 0;
+        const tw = 1 + Math.sin(k.phase * 0.8) * 0.05;
+        B.put(T.xp[tier], k.x, k.y + bob, tw, tw);
+        const gl = Math.sin(k.phase * 0.45 + k.x * 0.013 + k.y * 0.007);
+        if (gl > 0.86) {
+          const a = (gl - 0.86) / 0.14, sz = (k.r || 5) * (1.2 + 0.4 * tier) * a;
+          B.put(T.gemGlint, k.x - k.r * 0.3, k.y + bob - k.r * 0.7, sz / 16, sz / 16, 0, packColor(0xeafff7, a));
+        }
       }
     }
     B.end();
@@ -145,23 +169,26 @@ export class PickupView {
 }
 
 // ---------------------------------------------------------------------------
-/** ネムの星のかけら弾（光の粒より上、ネムの下） */
+/** ネムの星のかけら弾（光の粒より上、ネムの下）：ラベンダーの光（加算）＋白い 4 点のきらめき。会心は桃色 */
 export class ShardView {
   constructor(T, layer) {
     this.T = T;
-    this.batch = new SpriteBatch(layer, 'normal', 'shards');
+    this.batch = new SpriteBatch(layer, 'add', 'shards');
   }
   sync(game) {
     const T = this.T, B = this.batch;
     B.begin();
     const cam = game.camera, hw = game.width / 2 + 40, hh = game.height / 2 + 40;
-    const cTail = packColor(0xbfe3ff, 0.45), cTailC = packColor(0xffe9a8, 0.5);
-    const cStar = packColor(0xfff6d8, 1), cStarC = packColor(0xffe9a8, 1);
+    const cTail = packColor(C_LAV, 0.5), cTailC = packColor(C_PINK, 0.55);
+    const cGlow = packColor(C_VIO, 0.45), cGlowC = packColor(C_PINK, 0.55);
+    const cStar = packColor(0xffffff, 1), cStarC = packColor(0xffe6f3, 1);
     for (const b of game.bullets) {
       if (b.dead) continue;
       if (Math.abs(b.x - cam.x) > hw || Math.abs(b.y - cam.y) > hh) continue;
       const tx = -b.vx * 0.035, ty = -b.vy * 0.035, len = Math.hypot(tx, ty);
       if (len > 0.5) B.putA(T.white, b.x, b.y, 0, 0.5, len / 8, 2 / 8, Math.atan2(ty, tx), b.crit ? cTailC : cTail);
+      const g = (b.r * (b.crit ? 5 : 3.8)) / 32;
+      B.put(T.glow, b.x, b.y, g, g, 0, b.crit ? cGlowC : cGlow);
       const s = (b.r * (b.crit ? 1.5 : 1.15)) / 8;
       B.put(T.shard, b.x, b.y, s, s, b.spin + b.age * 9, b.crit ? cStarC : cStar);
     }
@@ -288,57 +315,63 @@ export function vectorNemuSet() {
 }
 
 // ---------------------------------------------------------------------------
-/** ネムの足元の光と、突進の残像・爆発の輪・流れ星（weapons.js の状態から） */
+/** ネムの足元の光と、突進の残像・爆発の輪・流れ星（weapons.js の状態から）。
+ *  すべてネムの攻撃の色（ラベンダー・白・桃）の加算の光：残像＝ラベンダーの帯、爆発＝柔らかいラベンダーの輪、
+ *  流れ星（チェイン）＝ぎざぎざの白〜すみれの稲妻 */
 export class PlayerFxView {
   constructor(T, layer) {
     this.T = T;
-    this.batch = new SpriteBatch(layer, 'normal', 'playerFx');
+    this.batch = new SpriteBatch(layer, 'add', 'playerFx');
   }
   sync(game) {
     const T = this.T, B = this.batch, p = game.player;
     B.begin();
     if (game.state === 'title') { B.end(); return; }
-    B.put(T.footGlow, p.x, p.y + 16);
+    B.put(T.footGlow, p.x, p.y + 16, 1, 1, 0, packColor(0xffffff, 0.75));
     const w = p.w;
     if (w) {
       const s = p.stats, t = game.realTime || 0;
       // 残像の帯
       for (const tr of w.trails) {
         const a = Math.max(0, Math.min(1, tr.life / tr.max));
-        seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, s.dashWidth * 0.7, C_LAV, 0.28 * a, true);
-        seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, 2, C_GOLD, 0.45 * a, false);
+        seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, s.dashWidth * 0.7, C_LAV, 0.2 * a, true);
+        seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, 2, C_WHITE, 0.5 * a, false);
         const dx = tr.x2 - tr.x1, dy = tr.y2 - tr.y1, l = Math.hypot(dx, dy) || 1;
-        const col = packColor(C_GOLD, 0.8 * a);
         for (let i = 0; i < 7; i++) {
           const k = (i + 0.5) / 7;
           const tw = 1.2 + Math.sin(t * 8 + i * 2.3) * 0.9;
           const off = Math.sin(i * 12.9898) * s.dashWidth * 0.25;
-          B.put(T.white, tr.x1 + dx * k - (dy / l) * off, tr.y1 + dy * k + (dx / l) * off, (tw * 2) / 8, (tw * 2) / 8, 0, col);
+          const sz = (tw * 7) / 64;
+          B.put(T.sparkle, tr.x1 + dx * k - (dy / l) * off, tr.y1 + dy * k + (dx / l) * off, sz, sz, 0, packColor(i % 2 ? C_PINK : C_WHITE, 0.8 * a));
         }
       }
-      // 爆発の輪
+      // 爆発の輪（柔らかいラベンダーの輪＋細い芯）
       for (const r of w.rings) {
         const k = 1 - r.life / r.max;
-        const rad = r.r * (0.4 + 0.6 * k), lw = 3 + 6 * (1 - k);
-        const rgb = r._rgb ?? (r._rgb = r.color.split(',').reduce((acc, v) => (acc << 8) | (+v & 255), 0));
-        const tex = T.ring(lw / rad);
-        B.put(tex, r.x, r.y, rad / 64, rad / 64, 0, packColor(rgb, 0.7 * (1 - k)));
+        const rad = r.r * (0.4 + 0.6 * k), lw = 2 + 4 * (1 - k);
+        const rgb = r.color === GOLD_RING ? C_LAV : (r._rgb ?? (r._rgb = r.color.split(',').reduce((acc, v) => (acc << 8) | (+v & 255), 0)));
+        B.put(T.softRing, r.x, r.y, (rad * 1.08) / 60, (rad * 1.08) / 60, 0, packColor(rgb, 0.55 * (1 - k)));
+        B.put(T.ring(lw / rad), r.x, r.y, rad / 64, rad / 64, 0, packColor(C_WHITE, 0.5 * (1 - k)));
       }
-      // 流れ星（チェイン）
+      // 流れ星（チェイン）：ぎざぎざの稲妻。すみれの光＋白い芯
       for (const b of w.bolts) {
         const a = Math.max(0, Math.min(1, b.life / b.max));
         const dx = b.x2 - b.x1, dy = b.y2 - b.y1, l = Math.hypot(dx, dy) || 1;
         const nx = -dy / l, ny = dx / l;
+        const N = 7, amp = Math.min(11, 4 + l * 0.06);
         let px = b.x1, py = b.y1;
-        for (let i = 1; i <= 5; i++) {
+        for (let i = 1; i <= N; i++) {
           let qx = b.x2, qy = b.y2;
-          if (i < 5) { const k = i / 5, o = Math.sin(b.seed + i * 7.1) * 10; qx = b.x1 + dx * k + nx * o; qy = b.y1 + dy * k + ny * o; }
-          seg(B, T, px, py, qx, qy, 3, C_BLUE, 0.9 * a, false);
-          B.put(T.disc, qx, qy, 3 / 64, 3 / 64, 0, packColor(C_BLUE, 0.9 * a));
+          if (i < N) {
+            const k = i / N, o = (i % 2 ? 1 : -1) * amp * (0.3 + 0.7 * Math.abs(Math.sin(b.seed * 1.7 + i * 7.1)));
+            qx = b.x1 + dx * k + nx * o; qy = b.y1 + dy * k + ny * o;
+          }
+          seg(B, T, px, py, qx, qy, 7, C_VIO, 0.4 * a, false);
+          seg(B, T, px, py, qx, qy, 2.2, 0xffffff, 0.95 * a, false);
           px = qx; py = qy;
         }
-        const rr = (5 * a + 2) / 32;
-        B.put(T.disc, b.x2, b.y2, rr, rr, 0, packColor(C_GOLD, a));
+        const rr = (10 * a + 8) / 64;
+        B.put(T.sparkle, b.x2, b.y2, rr * 2, rr * 2, 0, packColor(0xe6dcff, a));
       }
     }
     B.end();
@@ -349,20 +382,23 @@ export class PlayerFxView {
 export class OrbitalView {
   constructor(T, layer) {
     this.T = T;
+    this.glow = new SpriteBatch(layer, 'add', 'orbitalGlow');
     this.batch = new SpriteBatch(layer, 'normal', 'orbitals');
   }
   sync(game) {
-    const B = this.batch, p = game.player;
-    B.begin();
+    const B = this.batch, G = this.glow, p = game.player;
+    B.begin(); G.begin();
     const n = Math.floor(p.stats?.orbitals || 0);
     if (n > 0 && p.w && game.state !== 'title') {
       const R = 62 + n * 5;
       for (let i = 0; i < n; i++) {
         const a = p.w.orbitAngle + (i / n) * TAU;
         const t = (game.realTime || 0) + i;
-        B.put(this.T.mofu, p.x + Math.cos(a) * R, p.y + Math.sin(a) * R + Math.sin(t * 2.6 + 1) * 0.3, 1, 1, Math.sin(t * 2.6) * 0.06);
+        const x = p.x + Math.cos(a) * R, y = p.y + Math.sin(a) * R + Math.sin(t * 2.6 + 1) * 0.3;
+        G.put(this.T.glow, x, y, 44 / 64, 44 / 64, 0, packColor(C_LAV, 0.35));
+        B.put(this.T.mofu, x, y, 1, 1, Math.sin(t * 2.6) * 0.06);
       }
     }
-    B.end();
+    B.end(); G.end();
   }
 }

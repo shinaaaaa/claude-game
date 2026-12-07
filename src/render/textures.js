@@ -64,7 +64,8 @@ export class Textures {
     this.white = A.bake('white', 8, 8, 0.5, 0.5, (g) => { g.fillStyle = '#fff'; g.fillRect(-4, -4, 8, 8); });
     this.disc = A.bake('disc', 64, 64, 0.5, 0.5, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 31.5, 0, TAU); g.fill(); });
     this.discS = A.bake('discS', 8, 8, 0.5, 0.5, (g) => { g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 3.8, 0, TAU); g.fill(); });
-    this.rings = RING_RHO.map((rho) => A.bake('ring' + rho, RING_R * 2 + 4, RING_R * 2 + 4, 0.5, 0.5, (g) => {
+    // 箱は線の太さの分も取る（以前は太い輪が箱で切られて八角形に見えた）
+    this.rings = RING_RHO.map((rho) => A.bake('ring' + rho, RING_R * 2 + rho * RING_R + 4, RING_R * 2 + rho * RING_R + 4, 0.5, 0.5, (g) => {
       g.strokeStyle = '#fff'; g.lineWidth = rho * RING_R;
       g.beginPath(); g.arc(0, 0, RING_R, 0, TAU); g.stroke();
     }));
@@ -193,6 +194,12 @@ export class Textures {
       const S = t.size * 6;
       return A.bake('xp' + i, S, S, 0.5, 0.5, (g) => drawXpSparkle(g, i));
     });
+    // 宝石のきらり（細いひし形の光、ゆっくり瞬く）
+    this.gemGlint = A.bake('gemGlint', 32, 32, 0.5, 0.5, (g) => {
+      g.save(); g.scale(0.3, 0.3); paintGlow(g, 32); g.restore();
+      g.fillStyle = '#fff';
+      g.beginPath(); g.moveTo(0, -15); g.lineTo(2.2, 0); g.lineTo(0, 15); g.lineTo(-2.2, 0); g.closePath(); g.fill();
+    });
     this.heal = [[], []];
     for (let v = 0; v < 2; v++) {
       const n = v === 0 ? HEAL_F : 1;
@@ -298,11 +305,25 @@ export class Textures {
     }
     this.bullets = new Map();
     for (let r = 5; r <= 12; r++) {
-      const tail = r * 2.8 + 3, R = r + 2;
-      const w = tail + R + 4, h = R * 2 + 5;
-      // 錨 = 弾の中心（頭の円の中心）
-      this.bullets.set(r, A.bake('ebullet' + r, w, h, (tail + 2) / w, 0.5, (g) => ART.paintBullet(g, r)));
+      const { spike, tail } = ART.bulletExtent(r);
+      const front = spike * 1.08 + 3, back = tail + 3, h = spike * 2 + 6;
+      const w = front + back;
+      // 錨 = 弾の中心（とげとげの体の中心）
+      this.bullets.set(r, A.bake('ebullet' + r, w, h, back / w, 0.5, (g) => ART.paintBullet(g, r)));
     }
+    // 敵弾の下に敷く暗い後光（明るい演出の上でも、暗い空の上でも弾の輪郭が浮く）。半径 32
+    this.dangerHalo = A.bake('dangerHalo', 64, 64, 0.5, 0.5, (g) => {
+      const gr = g.createRadialGradient(0, 0, 0, 0, 0, 32);
+      gr.addColorStop(0, 'rgba(20,4,14,0.95)'); gr.addColorStop(0.5, 'rgba(20,4,14,0.7)');
+      gr.addColorStop(0.8, 'rgba(20,4,14,0.25)'); gr.addColorStop(1, 'rgba(20,4,14,0)');
+      g.fillStyle = gr; g.fillRect(-32, -32, 64, 64);
+    });
+    // 敵弾の脈打つ輪（紅＋暗い縁）。半径 28
+    this.dangerPing = A.bake('dangerPing', 66, 66, 0.5, 0.5, (g) => {
+      g.beginPath(); g.arc(0, 0, 28, 0, TAU);
+      g.strokeStyle = ART.DANGER_INK; g.lineWidth = 6; g.globalAlpha = 0.7; g.stroke();
+      g.strokeStyle = ART.DANGER; g.lineWidth = 2.6; g.globalAlpha = 1; g.stroke();
+    });
   }
 
   rim(type, r, kind) { return this.rims.get(type + '|' + r + '|' + kind); }

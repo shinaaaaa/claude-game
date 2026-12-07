@@ -2,48 +2,72 @@
 const MAX_PICKUPS = 400;
 const TAU = Math.PI * 2;
 
-// xpValue に応じた見た目（小→大）
+// xpValue に応じた見た目（小→大）。
+// 「拾うもの」は敵弾（紅＋暗い縁）とも、ネムの攻撃（ラベンダー・白・桃の加算の光、4 点のきらめき）とも被らない
+// ミント〜翡翠の宝石の一族にする：縦長のひし形のカットの宝石＋細い深緑の縁＋柔らかいミントの後光。大きいほど明るく大きい。
 const TIERS = [
-  { max: 2, size: 5, core: '#ffffff', glow: '#bfe3ff' },
-  { max: 6, size: 7, core: '#fffbea', glow: '#fff1b8' },
-  { max: 20, size: 9, core: '#fff4fa', glow: '#f5b5c8' },
-  { max: Infinity, size: 12, core: '#fffdf2', glow: '#ffd98a' },
+  { max: 2, size: 5, core: '#d9fff0', glow: '#5fe3c0', halo: 0.35 },
+  { max: 6, size: 7, core: '#e6fff5', glow: '#62ecc6', halo: 0.45 },
+  { max: 20, size: 9, core: '#f2fffa', glow: '#6ff5cf', halo: 0.6 },
+  { max: Infinity, size: 12, core: '#ffffff', glow: '#86ffd9', halo: 0.8 },
 ];
 const tierOf = (v) => TIERS.findIndex((t) => v <= t.max);
 
 export const PICKUP_TIERS = TIERS;
+// 拾うものの色（描画層・回復アイテムの台座でも使う）
+export const PICKUP_COLORS = { mint: '#5fe3c0', light: '#c9ffe9', deep: '#1f9e86', edge: '#0b3b36' };
 
-/** 星のかけらのきらめき（tier ごと）を原点中心に描く。大きさ = size×6 の正方形。描画層が焼き込む */
+/** 星のかけら（XP）の宝石（tier ごと）を原点中心に描く。大きさ = size×6 の正方形。描画層が焼き込む */
 export function drawXpSparkle(g, tier) {
   const t = TIERS[tier];
-  const S = t.size * 6;
+  const S = t.size * 6, s = t.size;
   const grad = g.createRadialGradient(0, 0, 0, 0, 0, S / 2);
-  grad.addColorStop(0, hexA(t.glow, 0.75));
-  grad.addColorStop(0.35, hexA(t.glow, 0.25));
+  grad.addColorStop(0, hexA(t.glow, 0.55 * t.halo + 0.1));
+  grad.addColorStop(0.3, hexA(t.glow, 0.22 * t.halo));
   grad.addColorStop(1, hexA(t.glow, 0));
   g.fillStyle = grad;
   g.fillRect(-S / 2, -S / 2, S, S);
-  // 4 方向のきらめき
+  // 縦長のひし形（上が少し長いカット）
+  const h1 = s * 1.45, h2 = s * 1.15, w = s * 0.95;
+  g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(0, -h1); g.lineTo(w, -h1 * 0.12); g.lineTo(0, h2); g.lineTo(-w, -h1 * 0.12); g.closePath();
+  g.strokeStyle = PICKUP_COLORS.edge; g.lineWidth = Math.max(1.2, s * 0.26); g.stroke();
+  g.fillStyle = t.glow; g.fill();
+  // 面：左上は明るく、右下は深く
   g.fillStyle = t.core;
-  starPath(g, 0, 0, t.size * 1.35, t.size * 0.32, 4);
-  g.fill();
-  g.fillStyle = hexA(t.glow, 0.9);
-  starPath(g, 0, 0, t.size * 0.75, t.size * 0.2, 4, Math.PI / 4);
-  g.fill();
+  g.beginPath(); g.moveTo(0, -h1); g.lineTo(-w, -h1 * 0.12); g.lineTo(0, -h1 * 0.12 + s * 0.12); g.closePath(); g.fill();
+  g.fillStyle = hexA(PICKUP_COLORS.deep, 0.85);
+  g.beginPath(); g.moveTo(w, -h1 * 0.12); g.lineTo(0, h2); g.lineTo(0, -h1 * 0.12 + s * 0.12); g.closePath(); g.fill();
+  g.fillStyle = hexA(t.core, 0.55);
+  g.beginPath(); g.moveTo(-w, -h1 * 0.12); g.lineTo(0, h2); g.lineTo(0, -h1 * 0.12 + s * 0.12); g.closePath(); g.fill();
+  // 上の小さなハイライト
   g.fillStyle = '#fff';
-  g.beginPath(); g.arc(0, 0, t.size * 0.28, 0, TAU); g.fill();
+  g.beginPath(); g.ellipse(-w * 0.32, -h1 * 0.42, s * 0.13, s * 0.26, 0.5, 0, TAU); g.fill();
+}
+
+/** 拾うものの台座（回復）：深いミントの円盤＋ミントの輪。原点中心、半径 R */
+function pickupBadge(ctx, x, y, R) {
+  const g = ctx.createRadialGradient(x, y, R * 0.8, x, y, R * 1.9);
+  g.addColorStop(0, 'rgba(95,227,192,0.35)'); g.addColorStop(1, 'rgba(95,227,192,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R * 1.9, 0, TAU); ctx.fill();
+  ctx.fillStyle = 'rgba(10,52,48,0.92)';
+  ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.fill();
+  ctx.lineWidth = 2.4; ctx.strokeStyle = PICKUP_COLORS.mint; ctx.stroke();
+  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(201,255,233,0.8)';
+  ctx.beginPath(); ctx.arc(x, y, R - 2.6, 0, TAU); ctx.stroke();
+  // 回復の「＋」（右上）
+  const px = x + R * 0.78, py = y - R * 0.78, a = 3.6, b = 1.3;
+  ctx.fillStyle = PICKUP_COLORS.edge; ctx.beginPath(); ctx.arc(px, py, a + 1.6, 0, TAU); ctx.fill();
+  ctx.fillStyle = PICKUP_COLORS.light;
+  ctx.fillRect(px - a, py - b, a * 2, b * 2); ctx.fillRect(px - b, py - a, b * 2, a * 2);
 }
 
 /** 回復アイテムを (x, y) に描く。variant 0: ホットミルク（湯気は phase で揺れる）/ 1: 三日月のひかり */
 export function drawHealArt(ctx, x, y, variant, phase) {
   const t = phase;
   ctx.save();
-  // ほのかな光
-  const g = ctx.createRadialGradient(x, y, 0, x, y, 30);
-  g.addColorStop(0, 'rgba(255,236,200,0.55)');
-  g.addColorStop(1, 'rgba(255,236,200,0)');
-  ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(x, y, 30, 0, TAU); ctx.fill();
+  // 拾うものの台座（ミントの円盤：地面の小物や攻撃の光と見分ける）
+  pickupBadge(ctx, x, y, 14);
   if (variant === 1) {
     // 三日月のひかり（欠けた部分は抜く：光の上でも欠けて見えるよう、別のキャンバスで抜いてから重ねる）
     const c = document.createElement('canvas');
@@ -52,9 +76,9 @@ export function drawHealArt(ctx, x, y, variant, phase) {
     const m = c.getContext('2d');
     m.scale(k, k); m.translate(12, 12);
     m.fillStyle = '#fff3c8';
-    m.beginPath(); m.arc(0, 0, 10, 0, TAU); m.fill();
+    m.beginPath(); m.arc(0, 0, 8.5, 0, TAU); m.fill();
     m.globalCompositeOperation = 'destination-out';
-    m.beginPath(); m.arc(5, -3, 9, 0, TAU); m.fill();
+    m.beginPath(); m.arc(4.5, -2.5, 7.5, 0, TAU); m.fill();
     ctx.drawImage(c, x - 12, y - 12, 24, 24);
   } else {
     // ホットミルク（マグカップ）
@@ -156,8 +180,8 @@ export class Pickup {
     if (this.kind === 'heal') {
       const p = game.player;
       if (p.heal) p.heal(this.value); else p.light = Math.min(p.maxLight ?? 100, (p.light ?? 0) + this.value);
-      fx?.burst?.(this.x, this.y, '#ffecc8', 14, 140, 0.6);
-      fx?.floatText?.(this.x, this.y - 14, `+${Math.round(this.value)}`, '#ffecc8', 14);
+      fx?.burst?.(this.x, this.y, PICKUP_COLORS.light, 14, 140, 0.6);
+      fx?.floatText?.(this.x, this.y - 14, `+${Math.round(this.value)}`, '#9fffd8', 14);
     } else {
       game.addXp(this.value);
       fx?.burst?.(this.x, this.y, TIERS[this.tier].glow, this.tier >= 2 ? 7 : 3, 90, 0.3);

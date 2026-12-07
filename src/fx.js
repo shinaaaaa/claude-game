@@ -17,7 +17,12 @@ const Q_SLOW_MS = 24;   // EMA frame interval above this (≈ <42 fps) counts as
 const Q_FAST_MS = 18.5; // below this (vsync-bound 60 fps) counts as headroom
 const Q_STORE = 'nemu.fxQuality';
 
-const STAR_COLORS = ['#fff6d8', '#bfe3ff', '#e6dcff', '#fbf7ff', '#f5c9e0'];
+// 演出の粒はネムの攻撃の一族の色（ラベンダー・白・桃）。危険の紅（敵弾）や拾うもののミント（星のかけら）と見分ける
+const STAR_COLORS = ['#fbf7ff', '#e6dcff', '#d9c8ff', '#fbf7ff', '#f5c9e0'];
+// 呼び出し側の色を、見分けのための色へ読み替える（見た目だけ。乱数は引かない）
+//  水色（流れ星・弾払い）→ 白すみれ、金の白（爆発）→ 白、悪夢の散り際の桃紅（危険の紅に近い）→ くすんだ桃
+const FAMILY = { '#bfe3ff': '#e6dcff', '#fff6d8': '#fbf7ff', '#ff6b8a': '#d88fb8' };
+const fam = (c) => FAMILY[c] || c;
 const PETAL_COLORS = ['#f5b5c8', '#e9d8ff', '#cbb8f0', '#fbf7ff', '#ffe3ef'];
 
 // kinds
@@ -213,6 +218,7 @@ export class FX {
 
   // ---- public spawners ------------------------------------------------------
   burst(x, y, color = '#fff6d8', count = 12, speed = 200, life = 0.5) {
+    color = fam(color);
     const room = this.q.parts - this.parts.length;
     const lightCount = count;
     if (room <= 0) { if (count >= 16) this.addLight(x, y, 60 + count * 3, Math.min(0.9, life * 1.4), color); return; }
@@ -237,6 +243,7 @@ export class FX {
 
   /** Temporary light source (world coords). Extra API. */
   addLight(x, y, radius = 120, life = 0.5, color = '#fff6d8') {
+    color = fam(color);
     if (this.lights.length >= MAX_LIGHTS) {
       // replace the weakest
       let mi = 0;
@@ -365,7 +372,7 @@ export class FX {
     this.burst(x, y, '#fff6d8', Math.round(34 * intensity), 520, 0.9);
     // soft shockwave rings
     for (let k = 0; k < 2; k++) {
-      this._add({ kind: K_RING, x, y, vx: 0, vy: 0, life: 0.9 + k * 0.3, max: 0.9 + k * 0.3, size: (420 + k * 180) * (0.8 + intensity * 0.2), color: k ? '#bfe3ff' : '#fbf7ff', rot: 0, vr: 0, drag: 0, grav: 0, real: true, sway: 0, swaySpd: 0 });
+      this._add({ kind: K_RING, x, y, vx: 0, vy: 0, life: 0.9 + k * 0.3, max: 0.9 + k * 0.3, size: (420 + k * 180) * (0.8 + intensity * 0.2), color: k ? '#d9c8ff' : '#fbf7ff', rot: 0, vr: 0, drag: 0, grav: 0, real: true, sway: 0, swaySpd: 0 });
     }
     this.addLight(x, y, 380 + 80 * intensity, 1.2, '#fff6d8');
     this.flash('#fff6e8', 0.25 + 0.08 * intensity);

@@ -7,7 +7,7 @@ import { rng, moonPos } from './world.js';
 import { canvasTexture } from './textures.js';
 
 const TAU = Math.PI * 2;
-const STAR_COLORS = ['#fff6d8', '#bfe3ff', '#e6dcff', '#fbf7ff', '#f5c9e0'];
+const STAR_COLORS = ['#fbf7ff', '#e6dcff', '#d9c8ff', '#fbf7ff', '#f5c9e0']; // ネムの攻撃の一族（fx.js と同じ）
 const STAR_C = STAR_COLORS.map((c) => parseColor(c).c);
 const K_DOT = 0, K_STAR = 1, K_FEATHER = 2, K_PETAL = 3, K_METEOR = 4, K_RING = 5;
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -74,10 +74,20 @@ export class FxWorldView {
     const mk = fx.musouK ? fx.musouK() : 0;
     const px = pl ? pl.x : 1e9, py = pl ? pl.y - 14 : 1e9;
     const NR0 = 34, NR1 = 84 + 24 * mk, nMin = 0.22 - 0.1 * mk;
+    // 敵弾の近く（約 40px）の自分の演出も薄くする：弾の形が光に埋もれないように（粗い格子で引く）
+    const BC = 40, bcells = this._bcells || (this._bcells = new Set());
+    bcells.clear();
+    for (const b of game.enemyBullets) {
+      if (b.dead || !inView(b.x, b.y, 40)) continue;
+      const cx = Math.floor(b.x / BC), cy = Math.floor(b.y / BC);
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) bcells.add((cx + i) * 65536 + (cy + j));
+    }
+    const hasB = bcells.size > 0;
     const nearK = (x, y) => {
+      const k = hasB && bcells.has(Math.floor(x / BC) * 65536 + Math.floor(y / BC)) ? 0.35 : 1;
       const dx = x - px, dy = y - py, d2 = dx * dx + dy * dy;
-      if (d2 >= NR1 * NR1) return 1;
-      return nMin + (1 - nMin) * smooth(NR0, NR1, Math.sqrt(d2));
+      if (d2 >= NR1 * NR1) return k;
+      return k * (nMin + (1 - nMin) * smooth(NR0, NR1, Math.sqrt(d2)));
     };
 
     // 突進の星の帯（加算）：柔らかい光のにじみ（焼き込みのぼかし）→ 色の帯 → 白い芯 → きらめき
