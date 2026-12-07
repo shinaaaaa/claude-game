@@ -322,17 +322,18 @@ export class HudView {
 
   // ---- 夜明けまでの時計 -----------------------------------------------------------
   buildClock(add) {
+    const label = this.clockLabel || '夜明けまで';
     const W = this.W, w = 200, x = W / 2 - w / 2, y = this.port ? 106 : 22, h = 50;
     const tx0 = x + 22, tx1 = x + w - 22, ty = y + h + 7;
     this.clockL = { x, y, w, h, tx0, tx1, ty };
     const C2 = (this.clockC = add(new PIXI.Container({ label: 'clock' })));
     const m = 4;
-    const panel = add(new PIXI.Sprite(this.bake(`clockPanel`, w + m * 2 + 14, h + 18 + m * 2, (g) => {
+    const panel = add(new PIXI.Sprite(this.bake(`clockPanel|${label}`, w + m * 2 + 14, h + 18 + m * 2, (g) => {
       g.translate(m - x, m - y);
       g.fillStyle = C.panel; rr(g, x, y, w, h, 22); g.fill();
       g.strokeStyle = C.panelLine; g.lineWidth = 1.5; g.stroke();
       g.textAlign = 'center'; g.font = font(11, 700); g.fillStyle = '#d9ccff';
-      g.fillText('夜明けまで', W / 2, y + 17);
+      g.fillText(label, W / 2, y + 17);
       g.strokeStyle = 'rgba(214,200,255,0.35)'; g.lineWidth = 3; g.lineCap = 'round';
       g.beginPath(); g.moveTo(tx0, ty); g.lineTo(tx1, ty); g.stroke();
       g.fillStyle = '#ffd9a0'; g.beginPath(); g.arc(tx1 + 9, ty, 3.5, 0, TAU); g.fill();
@@ -350,11 +351,12 @@ export class HudView {
   }
   syncClock(game) {
     const L = this.clockL;
-    const remain = BOSS_TIME - (game.time ?? 0);
+    const total = game.battle?.duration || BOSS_TIME;
+    const remain = total - (game.time ?? 0);
     const soon = remain <= 0;
     this.clockTxt.visible = !soon; this.clockSoon.visible = soon;
-    if (!soon) this.setNum(this.clockTxt, fmt(remain), this.W / 2, L.y + 39);
-    const pr = clamp((game.time ?? 0) / BOSS_TIME, 0, 1);
+    if (!soon) this.setNum(this.clockTxt, fmt(Math.ceil(remain - 1e-6)), this.W / 2, L.y + 39);
+    const pr = clamp((game.time ?? 0) / total, 0, 1);
     const mx = L.tx0 + (L.tx1 - L.tx0) * pr;
     const q = Math.round(mx * this.px);
     if (q !== this.clockQ) {
@@ -365,16 +367,19 @@ export class HudView {
   }
 
   // ---- ボスの HP ---------------------------------------------------------------------
-  buildBoss() {
+  buildBoss(foe) {
     const C2 = this.bossC, W = this.W, port = this.port;
+    for (const ch of C2.removeChildren()) ch.destroy();
+    const name = foe.name || '夜喰い月', sub = foe.isBoss ? '夜明けはもうすぐ…' : 'ぬし：たおせば この夜をすすめる';
+    this.bossName = name;
     const bw = port ? W * 0.72 : Math.min(560, W * 0.46), bx = W / 2 - bw / 2 + (port ? 12 : 0), by = port ? 128 : 46, bh = 16;
     this.bossL = { bw, bx, by, bh };
     const top = by - 34, left = bx - 44, ww = bw + 60, hh = bh + 70;
-    const frame = new PIXI.Sprite(this.bake('bossFrame', ww, hh, (g) => {
+    const frame = new PIXI.Sprite(this.bake(`bossFrame|${name}`, ww, hh, (g) => {
       g.translate(-left, -top);
       g.textAlign = 'center';
       g.font = font(15, 800);
-      outlined(g, '夜喰い月', W / 2, by - 8, '#ffe0ea', 'rgba(40,20,60,0.9)', 5);
+      outlined(g, name, W / 2, by - 8, '#ffe0ea', 'rgba(40,20,60,0.9)', 5);
       g.fillStyle = 'rgba(30,18,50,0.8)'; rr(g, bx - 3, by - 3, bw + 6, bh + 6, (bh + 6) / 2); g.fill();
       const mx = bx - 22, my = by + bh / 2;
       g.fillStyle = '#2a1f3d'; g.beginPath(); g.arc(mx, my, 14, 0, TAU); g.fill();
@@ -382,7 +387,7 @@ export class HudView {
       g.fillStyle = '#ff6b8a'; g.beginPath(); g.arc(mx - 5, my - 2, 2, 0, TAU); g.arc(mx + 5, my - 2, 2, 0, TAU); g.fill();
       g.fillStyle = '#9fd4ff'; g.beginPath(); g.ellipse(mx - 5, my + 5, 1.4, 3, 0, 0, TAU); g.fill();
       g.font = font(12, 700); g.fillStyle = '#ffe9f0';
-      g.fillText('夜明けはもうすぐ…', W / 2, by + bh + 22);
+      g.fillText(sub, W / 2, by + bh + 22);
     }));
     frame.position.set(left, top);
     C2.addChild(frame);
@@ -393,7 +398,7 @@ export class HudView {
     this.boss = true;
   }
   syncBoss(boss) {
-    if (!this.boss) this.buildBoss();
+    if (!this.boss || this.bossName !== (boss.name || '夜喰い月')) { this.buildBoss(boss); this.bossQ = -1; }
     const L = this.bossL;
     const r = clamp(boss.hp / (boss.maxHp || 1), 0, 1);
     const q = r > 0 ? Math.round(Math.max(L.bh, L.bw * r) * this.px) : 0;
@@ -522,21 +527,26 @@ export class HudView {
     });
   }
 
-  // ---- ボス出現の帯 ------------------------------------------------------------------
+  // ---- 帯（ボス・強敵の出現、戦闘のはじめ・クリア）：ui.bannerInfo の文が変わったら焼き直す ----------------
   buildBossBanner(add) {
+    this.bannerS = add(new PIXI.Sprite(PIXI.Texture.EMPTY));
+    this.bannerFor = null;
+  }
+  bannerTex(info) {
     const W = this.W, y = this.H * 0.26;
-    this.bannerS = add(new PIXI.Sprite(this.bake('bossBanner', W, 84, (g) => {
+    return this.bake(`banner|${info.title}|${info.sub}`, W, 84, (g) => {
       g.translate(0, 42 - y);
       const gr = g.createLinearGradient(0, 0, W, 0);
       gr.addColorStop(0, 'rgba(42,31,61,0)'); gr.addColorStop(0.5, 'rgba(42,31,61,0.75)'); gr.addColorStop(1, 'rgba(42,31,61,0)');
       g.fillStyle = gr; g.fillRect(0, y - 40, W, 80);
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.font = font(34, 900);
-      outlined(g, '夜喰い月が のぼってきた…', W / 2, y - 4, '#ffe0ea', 'rgba(90,30,70,0.9)', 7);
+      let fs = 34;
+      g.font = font(fs, 900);
+      while (g.measureText(info.title).width > W - 30 && fs > 18) g.font = font(--fs, 900);
+      outlined(g, info.title, W / 2, y - 4, '#ffe0ea', 'rgba(90,30,70,0.9)', 7);
       g.font = font(14, 700); g.fillStyle = '#ffc4d6';
-      g.fillText('たおせば、夜明け。', W / 2, y + 26);
-    })));
-    this.bannerS.position.set(0, y - 42);
+      if (info.sub) g.fillText(info.sub, W / 2, y + 26);
+    });
   }
 
   buildPauseButton(add, ui) {
@@ -732,21 +742,30 @@ export class HudView {
     const ui = game.ui, p = game.player;
     if (!ui || !p) { if (this.root) this.root.visible = false; return; }
     this.px = this.R.px || 1;
-    const key = `${ui.W}|${ui.H}|${this.px}|${!!ui.pauseButtonRect()}`;
-    if (key !== this.key) { this.key = key; this.rebuild(game); }
-    this.root.visible = true;
+    this.clockLabel = game.battle ? 'のこり' : '夜明けまで';
+    const key = `${ui.W}|${ui.H}|${this.px}|${!!ui.pauseButtonRect()}|${this.clockLabel}`;
+    if (key !== this.key) { this.key = key; this.bannerFor = null; this.rebuild(game); }
+    this.root.visible = game.state === 'playing' || game.state === 'levelup' || game.state === 'paused';
+    if (!this.root.visible) return;
     this.t = ui.t;
     this.syncXp(game);
     this.syncLight(game, p);
     this.syncTopRight(game, ui);
-    const boss = ui.findBoss();
-    this.clockC.visible = !boss;
+    const boss = ui.findBigFoe();
+    const showClock = !boss && (!game.battle || game.battle.kind === 'battle') && !game.battle?.cleared;
+    this.clockC.visible = showClock;
     this.bossC.visible = !!boss;
-    if (boss) this.syncBoss(boss); else this.syncClock(game);
+    if (boss) this.syncBoss(boss); else if (showClock) this.syncClock(game);
     this.syncCombo(game, ui);
     this.syncIcons(game, ui);
     this.syncTimeStop(ui);
-    this.bannerS.visible = ui.bossBanner > 0;
+    this.bannerS.visible = ui.bossBanner > 0 && !!ui.bannerInfo;
+    if (this.bannerS.visible && this.bannerFor !== ui.bannerInfo) {
+      this.bannerFor = ui.bannerInfo;
+      this.dropTex('banner|');
+      this.bannerS.texture = this.bannerTex(ui.bannerInfo);
+      this.bannerS.position.set(0, this.H * 0.26 - 42);
+    }
     if (this.bannerS.visible) {
       const t = 3.2 - ui.bossBanner;
       this.bannerS.alpha = clamp(t / 0.4, 0, 1) * clamp(ui.bossBanner / 0.6, 0, 1);

@@ -7,12 +7,14 @@ import { AudioManager } from './audio.js';
 import { UI } from './ui.js';
 import { dropFromEnemy } from './pickups.js';
 import { onKill } from './weapons.js';
-import { rollUpgrades, applyUpgrade } from './upgrades.js';
-import { loadSave, recordRun, setMutedSetting } from './save.js';
+import { rollUpgrades, applyUpgrade, getUpgrade } from './upgrades.js';
+import { loadSave, recordRun, setMutedSetting, saveRunData, loadRunData, clearRunData } from './save.js';
+import * as R from './run.js';
 
 export const BOSS_TIME = 300; // world-seconds until the boss appears
 export const MIN_TIME_SCALE = 0.04;
 const COMBO_WINDOW = 2.0; // world-seconds
+const XP_NEED_MUL = 1.6;  // 1 戦が短いので、レベルアップが続きすぎないように
 
 export class Game {
   /** canvas = HUD・メニュー用の透明な 2D キャンバス（いちばん上、入力もここ）。
@@ -56,14 +58,15 @@ export class Game {
     this.renderer?.resize(this);
   }
 
-  resetWorld() {
+  resetWorld(battle = null) {
     this.time = 0;
     this.player = new Player(0, 0);
     this.enemies = [];
     this.bullets = [];
     this.enemyBullets = [];
     this.pickups = [];
-    this.director = new WaveDirector();
+    this.battle = battle;
+    this.director = new WaveDirector(battle);
     this.stats = { kills: 0, level: 1, xp: 0, xpNext: this.xpForLevel(1), bossSpawned: false, bossDefeated: false, maxCombo: 0 };
     this.combo = { count: 0, timer: 0, mult: 1 };
     this.timeScale = 1;
@@ -72,18 +75,250 @@ export class Game {
     this.victoryTimer = 0;
     this.pendingUpgrades = [];
     this.upgradeLevels = {};
+    this.permLevels = {};
     this.levelUpQueue = 0;
     this.camera.x = 0; this.camera.y = 0;
   }
 
-  xpForLevel(n) { return Math.round(5 + n * 4 + Math.pow(n, 1.5)); }
+  /** 必要 XP。1 戦（約 1 分）で 6〜9 回ほどレベルアップする目安 */
+  xpForLevel(n) { return Math.round((5 + n * 4 + Math.pow(n, 1.5)) * XP_NEED_MUL); }
 
+  /** すぐに戦う（テスト・性能計測用）：新しい一夜をはじめて、最初の戦闘へ */
   start() {
+    this.newRun();
+    const first = R.choices(this.run)[0];
+    this.enterNode(first.id);
+  }
+
+  // ---- ラン（一夜）の進行 ----------------------------------------------------------
+  // マップ → マス（戦闘・強敵・お店・休憩・？・ボス）→ 報酬 → マップ …。マスの合間ごとに保存（つづきから）。
+  hasSavedRun() { return !!R.deserialize(loadRunData() || ''); }
+  savedRunInfo() { const r = R.deserialize(loadRunData() || ''); return r ? { floor: R.floorOf(r) + 2, total: R.FLOORS + 1 } : null; }
+  saveRun() { if (this.run && !this.run.over) saveRunData(R.serialize(this.run)); }
+
+  newRun(seed) {
+    this.run = R.newRun(seed);
     this.resetWorld();
-    this.state = 'playing';
     this.audio.init();
     this.audio.play('select');
+    this.audio.stopMusic();
+    this.saveRun();
+    this.state = 'map';
+  }
+
+  /** つづきから：中にいたマスがあれば入り直す（戦闘ははじめから）、報酬の途中なら報酬へ */
+  continueRun() {
+    const r = R.deserialize(loadRunData() || '');
+    if (!r) { this.newRun(); return; }
+    this.run = r;
+    this.resetWorld();
+    this.audio.init();
+    this.audio.play('select');
+    if (r.pending) { this.state = r.pending.kind === 'pickOwned' ? 'rest' : 'reward'; return; }
+    if (r.cur !== null) { this.enterNode(r.cur, true); return; }
+    this.state = 'map';
+  }
+
+  /** いま選べるマスの id（テスト・ボット用） */
+  choiceIds() { return this.run ? R.choices(this.run).map((n) => n.id) : []; }
+
+  /** マップでマスを選ぶ */
+  chooseNode(id) {
+    if (this.state !== 'map' || !this.run) return false;
+    if (!R.choices(this.run).some((n) => n.id === id)) return false;
+    this.audio.play('select');
+    this.enterNode(id);
+    return true;
+  }
+
+  enterNode(id, resumed = false) {
+    const run = this.run, node = R.nodeById(run, id);
+    if (!node) { this.state = 'map'; return; }
+    run.cur = id;
+    this.saveRun();
+    this.ui.onEnterNode?.(node, resumed);
+    switch (node.type) {
+      case 'battle': case 'elite': case 'boss': this.startBattle(node); break;
+      case 'shop':
+        if (!node.shop) { node.shop = R.rollShop(run); this.saveRun(); }
+        this.state = 'shop'; break;
+      case 'rest': this.state = 'rest'; break;
+      case 'event': this.state = 'event'; break;
+      default: this.completeNode();
+    }
+  }
+
+  /** マスを終えてマップへ（ここで保存） */
+  completeNode() {
+    const run = this.run;
+    if (run.cur !== null) { run.at = run.cur; run.path.push(run.cur); }
+    run.cur = null; run.pending = null;
+    this.saveRun();
+    this.state = 'map';
+    this.ui.onMap?.();
+  }
+
+  /** 戦闘をはじめる。node は戦うマス（イベントの「強敵とたたかう」は仮のマス） */
+  startBattle(node, extra = {}) {
+    const run = this.run;
+    const cfg = { ...R.battleConfig(run, node), ...extra };
+    this.resetWorld(cfg);
+    const p = this.player;
+    R.applyBuild(run, this, applyUpgrade);
+    this.permLevels = { ...this.upgradeLevels };
+    R.applyCursesToPlayer(run, p);
+    p.maxDashCharges = Math.max(1, Math.round(p.stats.maxDashCharges)); p.dashCharges = p.maxDashCharges;
+    p.light = Math.min(p.maxLight, Math.max(1, run.light));
+    cfg.startLight = p.light;
+    this.state = 'playing';
+    this.ui.onBattleStart?.(cfg);
     this.audio.startMusic();
+  }
+
+  /** 戦闘のクリア条件を満たした：悪夢がほどけ、少しの余韻のあと報酬へ */
+  clearBattle() {
+    const B = this.battle;
+    if (!B || B.cleared) return;
+    B.cleared = true;
+    B.clearT = 1.7;
+    this.levelUpQueue = 0;
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      e.dead = true;
+      this.fx.burst(e.x, e.y, '#cbb8f0', 3, 100, 0.5);
+    }
+    for (const b of this.enemyBullets) b.dead = true;
+    this.player.invuln = 99;
+    this.fx.flash('#fff6e8', 0.35);
+    this.fx.shatter(this.player.x, this.player.y, 1);
+    this.audio.play('levelup');
+    this.ui.banner?.(B.kind === 'elite' ? 'ぬしを はらった！' : '夜を ひとつ こえた', B.kind === 'elite' ? 'ごほうびを 2つ えらべるよ' : 'ごほうびを えらんでね');
+  }
+
+  /** 余韻のあと：持ち越し・集計・報酬 */
+  finishBattle() {
+    const run = this.run, B = this.battle, p = this.player, st = run.stats;
+    st.kills += this.stats.kills; st.time += this.time; st.battles++;
+    if (B.kind === 'elite') st.elites++;
+    st.maxCombo = Math.max(st.maxCombo, this.stats.maxCombo);
+    st.maxLevel = Math.max(st.maxLevel, this.stats.level);
+    // 星明かりは持ち越し（戦闘のあと少しだけ落ち着く）
+    run.light = p.light; R.clampLight(run);
+    R.healPct(run, 0.15);
+    R.tickCurses(run);
+    this.audio.stopMusic();
+    this.openReward(B.kind === 'elite' ? 2 : 1, B.kind === 'elite');
+  }
+
+  /** 永続ビルドの報酬（rounds 回えらぶ） */
+  openReward(rounds = 1, rare = false, title = null) {
+    const run = this.run;
+    run.pending = { kind: 'reward', rounds, round: 1, total: rounds, rare, title, offers: R.rollPerm(run, 3, { rare }).map((u) => u.id) };
+    this.saveRun();
+    this.state = 'reward';
+  }
+
+  /** 報酬：i 番目を取る（replaceIndex = 枠がいっぱいのとき手放す枠）。-1 = スキップ */
+  takeReward(i, replaceIndex = -1) {
+    const run = this.run, P = run.pending;
+    if (this.state !== 'reward' || !P) return null;
+    let res = { ok: true };
+    if (i >= 0) {
+      const u = getUpgrade(P.offers[i]);
+      if (!u) return null;
+      res = R.takeUpgrade(run, u, replaceIndex);
+      if (!res.ok) return res;
+      this.audio.play(res.evolved ? 'combo' : 'select');
+      this.ui.onPermChange?.(u, res);
+    } else this.audio.play('select');
+    if (P.round < P.total) {
+      P.round++;
+      P.offers = R.rollPerm(run, 3, { rare: P.rare }).map((u) => u.id);
+      this.saveRun();
+      this.ui.runUI?.onState('reward');
+    } else this.completeNode();
+    return res;
+  }
+
+  // ---- お店・休憩・イベント ------------------------------------------------------------
+  shopBuy(i, giveRef = null, replaceIndex = -1) {
+    const run = this.run, node = R.nodeById(run, run.cur), offer = node?.shop?.[i];
+    if (this.state !== 'shop' || !offer || offer.sold) return null;
+    const u = getUpgrade(offer.id);
+    // 代価
+    if (offer.cost === 'give') {
+      if (!giveRef) return { ok: false, need: 'give' };
+      R.dropSlot(run, giveRef.kind, giveRef.index);
+    } else if (offer.cost === 'light') {
+      run.maxBonus -= R.SHOP_LIGHT_COST; R.clampLight(run);
+    } else if (offer.cost === 'curse') R.addCurse(run, offer.curse, 2);
+    const res = R.takeUpgrade(run, u, replaceIndex);
+    offer.sold = true;
+    this.audio.play('select');
+    this.ui.onPermChange?.(u, res);
+    this.saveRun();
+    return res;
+  }
+  shopLeave() { if (this.state === 'shop') { this.audio.play('select'); this.completeNode(); } }
+
+  restHeal() {
+    if (this.state !== 'rest') return;
+    const h = R.healPct(this.run, 0.4);
+    this.audio.play('levelup');
+    this.ui.toast?.(`ぐっすり…　星明かり +${h}`);
+    this.completeNode();
+  }
+  /** 休憩・鏡のイベント：もっている強化を 1 つ +1（しんかの準備ができていれば進化） */
+  restUpgrade(kind, index) {
+    if (this.state !== 'rest') return null;
+    const run = this.run, s = run.slots[kind][index];
+    if (!s) return null;
+    const ready = R.readyEvolutions(run).find((e) => e.base === s.id);
+    const u = ready || getUpgrade(s.id);
+    const res = R.takeUpgrade(run, u);
+    if (!res.ok) return res;
+    this.audio.play(res.evolved ? 'combo' : 'levelup');
+    this.ui.onPermChange?.(u, res);
+    this.completeNode();
+    return res;
+  }
+
+  /** イベントの選択 */
+  eventChoose(i) {
+    const run = this.run, node = R.nodeById(run, run.cur);
+    if (this.state !== 'event' || !node || this.ui.eventResult) return;
+    const ev = R.eventById(node.ev), ch = ev.choices[i];
+    if (!ch) return;
+    this.audio.play('select');
+    const api = {
+      pickReward: (o = {}) => { this.openReward(1, !!o.rare); },
+      pickOwned: (title) => { run.pending = { kind: 'pickOwned', title }; this.saveRun(); this.state = 'rest'; },
+      fight: () => { run.pending = null; this.startBattle({ type: 'elite', f: Math.max(3, node.f + 1), elite: node.elite || 'bigclock' }, { fromEvent: true }); },
+    };
+    const text = ch.fx(run, api);
+    if (this.state === 'event') { this.ui.showEventResult?.(text || '…'); this.saveRun(); }
+  }
+  eventContinue() { if (this.state === 'event') { this.audio.play('select'); this.completeNode(); } }
+
+  /** 一夜をやめてタイトルへ（中断：つづきから再開できる） */
+  suspendToTitle() {
+    this.saveRun();
+    this.audio.stopMusic();
+    this.audio.play('select');
+    this.state = 'title';
+  }
+
+  /** 戦闘の時間・クリア条件（updatePlaying から） */
+  updateBattle(dt) {
+    const B = this.battle;
+    if (!B) return;
+    if (B.cleared) {
+      B.clearT -= dt;
+      if (B.clearT <= 0 && this.state === 'playing') this.finishBattle();
+      return;
+    }
+    if (B.kind === 'battle' && this.time >= B.duration) this.clearBattle();
+    else if (B.kind === 'elite' && this.director.elite?.dead) this.clearBattle();
   }
 
   toggleSound() { setMutedSetting(this.audio.toggleMute()); }
@@ -106,6 +341,7 @@ export class Game {
       s.xpNext = this.xpForLevel(s.level);
       this.levelUpQueue++;
     }
+    if (this.battle?.cleared) { this.levelUpQueue = 0; return; }
     if (this.levelUpQueue > 0 && this.state === 'playing') this.openLevelUp();
   }
 
@@ -157,10 +393,24 @@ export class Game {
     if (this.state !== 'playing') return;
     this.state = 'gameover';
     this.endTimer = 0;
+    this.endRun(false);
     this.lastResult = recordRun(this, false);
     this.audio.stopMusic();
     this.audio.play('gameover');
     this.fx.flash('#000', 0.6);
+  }
+
+  /** 一夜のおわり：集計して、進行中のセーブを消す */
+  endRun(victory) {
+    const run = this.run;
+    if (!run || run.over) return;
+    const st = run.stats;
+    st.kills += this.stats.kills; st.time += this.time;
+    st.maxCombo = Math.max(st.maxCombo, this.stats.maxCombo);
+    st.maxLevel = Math.max(st.maxLevel, this.stats.level);
+    if (this.battle?.kind === 'boss') { st.bossSeen = true; if (victory) st.bossTime = this.time; }
+    run.over = true; run.victory = victory;
+    clearRunData();
   }
 
   onBossDefeated() {
@@ -187,8 +437,9 @@ export class Game {
 
     switch (this.state) {
       case 'title': {
-        const act = this.ui.titleAction(input); // 'start' | 'gallery' | 'sound' | null
-        if (act === 'start') this.start();
+        const act = this.ui.titleAction(input); // 'continue' | 'new' | 'gallery' | 'sound' | null
+        if (act === 'continue') this.continueRun();
+        else if (act === 'new') this.newRun();
         else if (act === 'gallery') { this.state = 'gallery'; this.audio.init(); this.audio.play('select'); }
         else if (act === 'sound') { this.toggleSound(); this.audio.play('select'); }
         break;
@@ -201,8 +452,14 @@ export class Game {
         if (m.clicked && this.ui.hitPauseButton?.(m.x, m.y)) { m.clicked = false; this.state = 'paused'; break; }
         this.updatePlaying(dt);
         break;
-      case 'paused':
-        if (input.wasPressed('KeyP', 'Escape', 'Enter') || m.clicked) this.state = 'playing';
+      case 'paused': {
+        const act = this.ui.pauseAction(input); // 'resume' | 'title' | null
+        if (act === 'resume') this.state = 'playing';
+        else if (act === 'title') this.suspendToTitle();
+        break;
+      }
+      case 'map': case 'reward': case 'shop': case 'rest': case 'event':
+        this.ui.runAction(input);
         break;
       case 'levelup':
         if (input.wasPressed('Digit1', 'Numpad1')) this.chooseUpgrade(0);
@@ -215,7 +472,7 @@ export class Game {
         this.endTimer = (this.endTimer ?? 0) + dt;
         if (this.endTimer > 0.8) {
           const act = this.ui.endAction(input); // 'retry' | 'title' | null
-          if (act === 'retry') { this.endTimer = 0; this.start(); }
+          if (act === 'retry') { this.endTimer = 0; this.newRun(); }
           else if (act === 'title') { this.endTimer = 0; this.state = 'title'; this.audio.play('select'); }
         }
         break;
@@ -256,6 +513,7 @@ export class Game {
 
     this.resolveCollisions();
     this.cullFar();
+    this.updateBattle(dt);
 
     compact(this.enemies); compact(this.bullets); compact(this.enemyBullets); compact(this.pickups);
 
@@ -264,6 +522,7 @@ export class Game {
       if (this.victoryTimer <= 0) {
         this.state = 'victory';
         this.endTimer = 0;
+        this.endRun(true);
         this.lastResult = recordRun(this, true);
         this.audio.stopMusic();
         this.audio.play('victory');

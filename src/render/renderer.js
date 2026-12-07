@@ -16,6 +16,9 @@ import { HudView } from './hud.js';
 
 export const MAX_RESOLUTION = 3;
 
+/** 2D オーバーレイが画面全体を描く状態（ワールドは描かない） */
+const FULLSCREEN_MENUS = new Set(['title', 'gallery', 'map', 'shop', 'rest', 'event']);
+
 export class Renderer {
   /** WebGL（使えなければ Pixi の Canvas）で初期化する。canvas = 下に敷く描画用キャンバス */
   static async create(canvas, game) {
@@ -113,9 +116,9 @@ export class Renderer {
 
   render(game) {
     const st = game.state;
-    const inWorld = st !== 'title' && st !== 'gallery';
+    const inWorld = !FULLSCREEN_MENUS.has(st);
     if (!inWorld) {
-      // タイトルとギャラリーは上の 2D キャンバスが全面を描く。GPU は休ませる
+      // タイトル・ギャラリー・ランのマップ／お店／休憩／イベントは上の 2D キャンバスが全面を描く。GPU は休ませる
       if (this._idle) return;
       this._idle = true;
       this.root.visible = false;
