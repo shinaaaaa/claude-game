@@ -251,16 +251,8 @@ function updateDash(dt, p, game) {
 
 function endDash(p, game) {
   const D = p.dash, s = p.stats, w = W(p);
-  // 終点の「ふわっ」：枕のひと押し（多段ヒット）
-  const pr = s.dashWidth * 0.9;
-  for (const en of game.enemies) {
-    if (en.dead) continue;
-    const rr = en.r + pr;
-    if (dist2(p.x, p.y, en.x, en.y) < rr * rr) dashHit(p, game, en, p.x, p.y, 0.5, true);
-  }
-  game.fx.burst?.(p.x, p.y, '#fbf7ff', 8, 160, 0.5);
-  w.rings.push({ x: p.x, y: p.y, r: pr, life: 0.25, max: 0.25, color: '251,247,255' });
-  if (D.hits > 0) game.fx.addLight?.(p.x, p.y, 120 + D.hits * 12, 0.3, '#e9dcff');
+  const landHits = landingShockwave(p, game, D);
+  if (D.hits + landHits > 0) game.fx.addLight?.(p.x, p.y, 120 + (D.hits + landHits) * 12, 0.3, '#e9dcff');
   if (D.hits >= 6) game.fx.shake?.(Math.min(14, 3 + D.hits * 0.5));
   if (s.afterimage > 0) {
     w.trails.push({ x1: D.sx, y1: D.sy, x2: D.ex, y2: D.ey, life: 0.9 + 0.5 * s.afterimage, max: 0.9 + 0.5 * s.afterimage, tick: 0 });
@@ -271,6 +263,78 @@ function endDash(p, game) {
   p.dashGrace = 0.12;
   p.vx *= 0.15; p.vy *= 0.15;
   if (p.dashBuffer) { const b = p.dashBuffer; p.dashBuffer = null; performDash(p, game, b.x, b.y); }
+}
+
+/**
+ * 着地効果（標準装備）：突進の終点で枕をぽふっと叩きつけ、まわりの悪夢を押し返す小さな衝撃波。
+ * stats.landRadius（半径）/ landDamage（突進ダメージに対する倍率）/ landKnockback（押し返し、mass で割る）。
+ * 押し返しは中心ほど強い。ボスは押せない（takeDamage が無視する）、大きな悪夢は mass で弱まる。
+ * 押し返しの一部はその場でずらす（止まった世界でも「押した」と分かる）。残りは世界時間の速度として流れる。
+ * 戻り値：当たった数
+ */
+const LAND_POP = 0.3;        // 押し返しのうち、その場で動かす割合
+const LAND_DECAY = 9;        // enemies.js の押し返しの減衰（exp(-9t)）。移動量 ≒ 速度 / 9
+function landingShockwave(p, game, D) {
+  const s = p.stats;
+  const R = Math.max(30, s.landRadius ?? 84, (s.dashWidth || 0) * 0.9);
+  const mul = s.landDamage ?? 0.5;
+  const knock = s.landKnockback ?? 420;
+  const x = p.x, y = p.y;
+  let hits = 0, kills = 0, streaks = 0;
+  for (let i = 0; i < game.enemies.length; i++) {
+    const en = game.enemies[i];
+    if (en.dead) continue;
+    const rr = en.r + R;
+    const d2 = dist2(x, y, en.x, en.y);
+    if (d2 >= rr * rr) continue;
+    const d = Math.sqrt(d2);
+    const near = 1 - Math.min(1, Math.max(0, d - en.r) / R);   // 1=中心 … 0=縁
+    const kn = knock * (0.55 + 0.45 * near);
+    // 押す向き：着地点から外へ。真上に重なっていたら突進の向きへ
+    let ux = d > 0.5 ? (en.x - x) / d : (D ? D.nx : 1), uy = d > 0.5 ? (en.y - y) / d : (D ? D.ny : 0);
+    hits++;
+    if (mul > 0) {
+      const { dmg, crit } = rollDamage(s.dashDamage * mul, game);
+      en.takeDamage(dmg, game, { x: en.x - ux, y: en.y - uy, crit, source: 'dash', knock: kn * (1 - LAND_POP) });
+    } else if (!en.isBoss) {
+      const k = kn * (1 - LAND_POP) / (en.mass || 1);
+      en.kx = (en.kx || 0) + ux * k; en.ky = (en.ky || 0) + uy * k;
+    }
+    if (en.dead) { kills++; continue; }
+    if (en.isBoss) {
+      // ボスは動かない：当たった所に小さな火花だけ
+      game.fx.burst?.(en.x - ux * en.r, en.y - uy * en.r, '#fff6d8', 4, 140, 0.3);
+      continue;
+    }
+    const pop = kn * LAND_POP / (en.mass || 1) / LAND_DECAY;
+    en.x += ux * pop; en.y += uy * pop;
+    // 押された向きの短い筋（数を絞る）
+    if (streaks < 6 && pop > 3) {
+      streaks++;
+      const L = Math.min(34, 10 + pop * 1.6);
+      game.fx.slashTrail?.(en.x - ux * (en.r + L), en.y - uy * (en.r + L), en.x - ux * en.r * 0.6, en.y - uy * en.r * 0.6, 5, '#e9dcff');
+    }
+  }
+  // 着地点の涙弾もはじき飛ばす
+  for (const b of game.enemyBullets) {
+    if (b.dead) continue;
+    const rr = R * 0.8 + b.r;
+    if (dist2(x, y, b.x, b.y) < rr * rr) { b.dead = true; game.fx.burst?.(b.x, b.y, '#bfe3ff', 3, 120, 0.3); }
+  }
+  // 見た目：速い芯の輪＋ひとまわり大きく柔らかい輪、足元のふわっ
+  const w = W(p);
+  w.rings.push({ x, y, r: R, life: 0.22, max: 0.22, color: '251,247,255' });
+  w.rings.push({ x, y, r: R * 1.35, life: 0.42, max: 0.42, color: '203,184,240' });
+  game.fx.burst?.(x, y, '#fbf7ff', 8 + Math.min(8, hits), 150 + R * 1.2, 0.45);
+  if (hits > 0) {
+    game.fx.burst?.(x, y, '#fff6d8', 6, R * 3, 0.35);
+    sfx(game, 'hit', 0.035);
+    game.fx.shake?.(Math.min(7, 2 + hits * 0.6));
+    // 手応え：着地の一撃にも小さなヒットストップ（突進の残り予算から）
+    const f = Math.min(kills > 0 ? 0.045 : 0.03, D ? D.stopBudget : 0.03);
+    if (f > 0.004) { if (D) D.stopBudget -= f; game.hitStop(f); }
+  }
+  return hits;
 }
 
 // ---- 連鎖 -------------------------------------------------------------------

@@ -86,7 +86,7 @@ function botScript() {
         const pri = {
           evolution: 100, pofu: 40, shower: 38, meteor: 36, spill: 34, konpeito: 30, mofu: 30, trail: 28, cozy: 26,
           hug: 25, sheep: 22, spare: 20, bigpillow: 18, warmth: 18, milk: 16, lost: 16, candy: 15, wish: 14,
-          yumeutsutsu: 12, veil: 12, lullaby: 10, longdream: 10, feather: 9, net: 8, lantern: 5,
+          thud: 24, landing: 14, yumeutsutsu: 12, veil: 12, lullaby: 10, longdream: 10, feather: 9, net: 8, lantern: 5,
         };
         let best = -1;
         ups.forEach((u, i) => {
