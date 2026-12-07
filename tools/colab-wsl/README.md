@@ -89,6 +89,8 @@ WSL は Windows を再起動するか `wsl --shutdown` で止まります。
 
 | 症状 | 対処 |
 | --- | --- |
+| WSL の導入で `0x800701bc`（WSL 2 のカーネル更新が必要） | 管理者の PowerShell で `wsl --update` → `wsl --shutdown` → もう一度 `wsl --install -d Ubuntu-24.04` |
+| WSL の導入で `0x80370102` など（仮想化が無効） | 「Windows の機能の有効化または無効化」で「仮想マシン プラットフォーム」をオンにして再起動。だめなら BIOS で仮想化（Intel VT-x / AMD SVM）をオン |
 | `colab: command not found` | 一度 Ubuntu を閉じて開き直すか、`./tools/colab-wsl/run.sh setup` をもう一度 |
 | 毎回 Google ログインを求められる | `./tools/colab-wsl/run.sh setup` をもう一度（ログイン情報の保存先を設定し直します） |
 | 「GitHub トークンが使えません」で止まった | 期限切れか権限不足です。トークンを作り直して `./tools/colab-wsl/run.sh token` |
