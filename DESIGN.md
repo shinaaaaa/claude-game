@@ -69,7 +69,10 @@
 ```
 game.width, game.height, game.viewScale, game.ctx, game.canvas, game.dpr   // ctx/canvas は上の HUD 用 2D キャンバス
 game.renderer     // src/render/renderer.js の Renderer（起動後に main.js が入れる。テストでは null のこともある）
-game.state        // 'title'|'playing'|'levelup'|'paused'|'gameover'|'victory'
+game.state        // 'title'|'map'|'playing'|'levelup'|'paused'|'reward'|'shop'|'rest'|'event'|'gameover'|'victory'
+game.run          // 一夜（ラン）の進行データ（src/run.js の newRun）。戦闘中も保持
+game.battle       // いまの戦闘の設定 {kind:'battle'|'elite'|'boss', floor, base, duration, cleared, …}（run.js battleConfig）
+game.permLevels   // 戦闘開始時点の永続ビルドのレベル（一時強化と区別するため）
 game.time         // 世界経過秒
 game.timeScale    // 現在の時間倍率（0.04〜1）
 game.realTime     // 実時間累計
@@ -86,7 +89,15 @@ game.onEnemyKilled(enemy, source)  // enemies.js が呼ぶ。source: 'dash'|'sha
 game.onPlayerDeath(), game.onBossDefeated()
 game.slowMo(duration, scale)       // 実時間 duration 秒
 game.hitStop(duration)             // 実時間 duration 秒、世界を完全停止
-game.start()
+game.start()                       // 新しい一夜をはじめて最初のマスへ
+// ラン（Phase B）
+game.newRun(seed?), game.continueRun(), game.hasSavedRun(), game.savedRunInfo(), game.saveRun()
+game.choiceIds(), game.chooseNode(id), game.enterNode(id), game.completeNode()
+game.startBattle(node, extra?), game.clearBattle(), game.finishBattle()
+game.openReward(rounds, rare), game.takeReward(i, replaceIndex = -1)   // i = -1 でスキップ
+game.shopBuy(i, giveRef?, replaceIndex?), game.shopLeave()
+game.restHeal(), game.restUpgrade(kind, index)
+game.eventChoose(i), game.eventContinue(), game.suspendToTitle()
 ```
 衝突判定（星弾×敵、敵×ネム、敵弾×ネム、ピックアップ）は game.js。各エンティティは `x, y, r, dead`。
 **突進の判定は weapons.js**（線分×円）。
@@ -150,7 +161,10 @@ export class Enemy { x,y,r,hp,maxHp,dead,xpValue,contactDamage,isBoss,type,
 export function createEnemy(type, x, y, game)
 export function drawTelegraphs(ctx, game), forEachThreatRim(game, put), drawEliteHalos(ctx, game), drawBossRim(ctx, game)
 export const ENEMY_ART   // 色・各悪夢の描画関数・縁取り/弾の形（textures.js が焼き込みに使う）
-export class WaveDirector { update(wdt, game) }  // 300 秒でボス
+export class WaveDirector { constructor(battle?); effT; elite; update(wdt, game) }
+//   battle なし＝旧来の一本道（300 秒でボス）。battle あり＝実効時間 effT = battle.base + t で既存の曲線を引く。
+//   kind 'elite' は 0.6 秒で ELITES の 1 体、'boss' は 1.2 秒でボス（HP は battle.bossHp）。
+export const ELITES, ELITE_IDS   // 強敵（ぬし）：既存の悪夢を大きく・固く・技を足したもの。Enemy の o.elite で作る
 ```
 悪夢は「止まった世界で読める」よう予備動作（テレグラフ）を明確に。
 
@@ -163,10 +177,23 @@ export function dropFromEnemy(enemy, game)
 
 ### `src/upgrades.js`
 ```
-export const UPGRADES   // {id, name, desc(level), maxLevel, color, rarity, requires?, apply(player, game, level)}
-export function rollUpgrades(game, n = 3)
-export function applyUpgrade(game, upgrade)
+export const UPGRADES   // {id, name, desc(level), maxLevel, color, rarity, kind:'weapon'|'passive', base?, partner?, requires?, apply}
+export const EVO_OF, EVO_PARTNER_OF, KIND_LABEL; export function kindOf(u), evoRecipeText(evo), requirementsMet(...)
+export function rollUpgrades(game, n = 3)          // 戦闘中のレベルアップ（一時強化）。進化は出ない
+export function applyUpgrade(game, upgrade, quiet = false)
 ```
+
+### `src/run.js`（Phase B・ラン）
+```
+FLOORS=10（＋ボス）, LANES=4, SLOT_MAX=6, BATTLE_TIME=60, BOSS_HP, floorBase(f), ELITE_HP_MUL(f), CURSES, EVENTS
+generateMap(seed)  // 交差しない 4 本の道。マスの種類のルール：1 階は戦闘、ボス前は休憩、強敵・休憩は 4 階から、お店は 3 階から、同じ特殊マスは続かない
+newRun(seed) / serialize / deserialize   // localStorage 'nemu-stardust-run'（save.js）に JSON で保存
+choices(run), nodeById, permLevels, slotOf, canTake → 'up'|'new'|'full'|'max'|'evo', takeUpgrade(run, u, replaceIndex)
+readyEvolutions(run), rollPerm(run, n, opt), rollShop(run), battleConfig(run, node), applyBuild(run, game, applyFn)
+```
+### `src/runui.js`（Phase B・ラン画面）
+`RunUI`：地図・報酬・お店・休憩・イベント・ビルド一覧を 2D オーバーレイに描く。`draw(ctx, state)`、`action(input)`（タップ／クリック／キー）。
+所持枠パネル（わざ 6・おまもり 6）と進化のヒント（「A を最大 ＋ B を所持で しんか」）はどの画面でも同じ部品。
 
 ### `src/ui.js`
 ```
@@ -242,7 +269,7 @@ export class AudioManager {
 ## バランス目安
 - 移動 230px/s、突進距離 260px、ダメージ 30、チャージ 3、回復 1.2 秒/個（世界時間）
 - 雑魚 HP 20〜60（時間で `hpMulAt(t)` 倍）。湧き・HP・速度・接触ダメの時間曲線は `enemies.js` の `spawnRate` / `hpMulAt` / `spdMulAt` / `dmgMulAt`
-- ボス HP 36000。突進ダメージ 1.5 倍、連鎖系（欠片・爆発・雷・軌跡）0.6 倍。目安の撃破時間 40〜140 秒
+- （Phase B 以降はラン側の値が優先：下の「Phase B 実装メモ」）ボス HP 36000（旧・一本道）。突進ダメージ 1.5 倍、連鎖系（欠片・爆発・雷・軌跡）0.6 倍。目安の撃破時間 40〜140 秒
 - 5 分時点のレベル目安 32〜37。ブレイクは 2 分前後
 - バランス確認: `node tests/balance.mjs [runs] [policies] [seedBase]`
 - 必要XP: `5 + n*4 + n^1.5`、敵の同時最大 ~300、最小 timeScale 0.04
@@ -313,3 +340,17 @@ export class AudioManager {
 ### スマホ操作（2026-12-07 実装）
 - 最初に 14px 以上動いた指＝仮想スティック（移動）。他の指はスワイプ専用。指を離した時点で「シュッ」と判定したら、その方向へ最大距離で突進（`src/input.js` の `FLICK` 閾値）。プレイ中のタップはポーズボタン以外なにもしない。
 - 着地: 全突進の終点でノックバック＋小衝撃波（`landRadius` / `landDamage` / `landKnockback`、ボスは押さない、敵弾を消す）。強化「ぽふんと着地」「まくらドスン」。
+
+## Phase B 実装メモ（2026-12-07）
+- **一夜＝地図**: 10 階＋ボス。4 本の道が枝分かれ（交差なし）。シードは run に保存。地図は縦長なら下→上、横長なら左→右。タッチは「選ぶ→もう一度タップで進む」、PC はクリックで進む（←→/Enter も可）。
+- **戦闘**: 通常 60 秒で終わり（時間で勝ち）。強敵＝ぬし 1 体を倒せば勝ち（おともは少なめ）。ボス＝夜明けの悪夢（HP `BOSS_HP`）。難しさは階ごとの実効時間 `floorBase(f) = f*26` 秒を既存の曲線に足して作る。
+- **二層の強化**: 戦闘中のレベルアップはその戦闘だけ（必要 XP は旧来の 1.6 倍）。戦闘後の「ゆめのおくりもの」（3 つから 1 つ、強敵は 2 回）・お店・休憩で永続ビルド。枠は わざ 6／おまもり 6。いっぱいなら入れ替えか「なにも とらない」。
+- **進化**: 「わざ A を最大 ＋ おまもり B を所持」。準備ができた瞬間にトースト、所持枠に「しんか」札、次の報酬の先頭に必ず出る。休憩の「ゆめを あたためる」でも進化できる。
+- **単体火力**: つらぬく一撃（突進のあと強敵・ボス優先で追尾の槍）、ためぎゅっ（止まって溜めると次の突進が強く）、おおものねらい（強敵・ボスへのダメージ増）。ボスは形態変化のあと 2.6 秒ふらつき（被ダメ 1.6 倍）。
+- **お店**: お金はなし。とりかえっこ：代価は「もっているものを 1 つ手放す」「星明かりの最大 -15」「呪い 2 戦」のどれか。
+- **休憩**: 星明かり 40% 回復 か 所持の強化を 1 つ +1。
+- **「？」**: 物語を語らない短い夢の場面と、ゲーム上の取引（8 種）。
+- **星明かり**: 戦闘間で持ち越し（戦闘後 15% 回復）。
+- **中断**: マスを終えるたび・マスに入るたびに保存。戦闘中にやめたら、その戦闘ははじめから。タイトルに「つづきから」。
+- **目安（tests/balance.mjs の human ボット）**: 戦闘 60 秒、強敵 30〜45 秒、ボス撃破 65〜130 秒、一夜 13〜17 分（メニュー時間の見積もり込み）。
+- Phase C 用のフック：`game.battle`、`WaveDirector.effT`、`Player.chargeLevel`（止まっている間に貯まる）。
