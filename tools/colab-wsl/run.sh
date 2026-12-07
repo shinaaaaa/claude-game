@@ -247,6 +247,14 @@ cmd_run() {
     echo "すでに動いています（PID $(cat "$PIDFILE")）。様子を見るには「$SELF log」、止めるには「$SELF stop」。" >&2
     exit 1
   fi
+  # まず自分自身を最新にする。更新されたら、新しい版で起動し直す（古い版のまま GPU を扱わないように）
+  if [[ "${NEMU_REEXEC:-0}" != 1 ]]; then
+    local head0; head0="$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)"
+    update_repo
+    if [[ "$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)" != "$head0" ]]; then
+      NEMU_REEXEC=1 exec "$SELF" run
+    fi
+  fi
   echo $$ >"$PIDFILE"
   rm -f "$STOPFILE"
   rotate_logs
