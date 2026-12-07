@@ -283,7 +283,9 @@ export class NemuView {
     this.root.x = p.x + shake;
     this.root.y = p.y + this.feet + bob;
     this.body.rotation = rot;
-    this.body.scale.set((p.facing || 1) * sx, sy);
+    // 走りの絵（run/dash で共用）は元画像が左向きなので反転して使う
+    const dir = (p.facing || 1) * ((tex === set.run) ? -1 : 1);
+    this.body.scale.set(dir * sx, sy);
     this.root.alpha = p.invuln > 0 && !p.dashing ? (Math.floor(t * 18) % 2 ? 0.35 : 0.9) : 1;
     const low = p.light / p.maxLight < 0.3;
     this.sprite.tint = low ? 0xd9d3e2 : 0xffffff;
