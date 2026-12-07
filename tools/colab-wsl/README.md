@@ -76,7 +76,7 @@ git pull
 | --- | --- |
 | 止めて GPU を返却する | `./tools/colab-wsl/run.sh stop` |
 | 画面だけ閉じる（GPU は確保したまま） | `Ctrl+C` か、画面を閉じる |
-| 状態と作業録の末尾を見る | `./tools/colab-wsl/run.sh status` |
+| いまの様子（生成中の注文と進み具合・待ち受け中か・最後の出力が何秒前か）と作業録の末尾を見る | `./tools/colab-wsl/run.sh status` |
 | 作業録を流し見する | `./tools/colab-wsl/run.sh log`（`Ctrl+C` で抜けてもワーカーは止まりません） |
 | トークンを入れ直す | `./tools/colab-wsl/run.sh token` |
 | L4 を使う（だめなら T4） | `NEMU_GPU=L4 ./tools/colab-wsl/run.sh` |

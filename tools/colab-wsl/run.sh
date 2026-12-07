@@ -213,17 +213,37 @@ update_repo() {
   fi
 }
 
-# ワーカーの出力: すべて run.log へ。作業録と画面には要点だけ。
-WORKLOG_RE='^\[起動係\]|^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗'
+# ワーカーの出力: すべて run.log へ。作業録と画面には要点を、間引いた進み具合といっしょに出す。
+# いまの様子は now ファイルにも書く（run.sh status で表示）。
+WORKLOG_RE='^\[起動係\]|^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗|インストールしています|を使います|作り直します'
+PROGRESS_EVERY="${NEMU_PROGRESS_EVERY:-60}"   # 画像生成の進み具合を作業録に出す間隔（秒）
+IDLE_EVERY="${NEMU_IDLE_EVERY:-600}"          # 待ち受け中・準備中の様子を作業録に出す間隔（秒）
+NOW="$STATE_DIR/now"
+set_now() {  # set_now 項目 内容
+  local f="$NOW" tmp="$NOW.tmp"
+  { [[ -f "$f" ]] && grep -v "^$1	" "$f"; printf '%s\t%s\t%s\n' "$1" "$(date '+%H:%M:%S')" "$2"; } >"$tmp" 2>/dev/null
+  mv -f "$tmp" "$f"
+}
 filter_output() {
-  local line ts
+  local line ts body t_prog=0 t_idle=0 now
   while IFS= read -r line; do
     line="${line//$'\r'/}"
-    ts="$(date '+%F %T')"
+    ts="$(date '+%F %T')"; now=$(date +%s)
     printf '%s | %s\n' "$ts" "$line" >>"$LOG"
     touch "$BEAT"
-    if [[ "$line" =~ $WORKLOG_RE ]]; then
-      printf '%s   %s\n' "$ts" "$line" | tee -a "$WORKLOG"
+    body="$line"
+    [[ "$body" =~ ^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\]\ (.*)$ ]] && body="${BASH_REMATCH[1]}"
+    [[ -z "${body// /}" ]] && continue
+    if [[ "$body" =~ $WORKLOG_RE ]]; then
+      printf '%s   %s\n' "$ts" "$body" | tee -a "$WORKLOG"
+      set_now "出来事" "$body"
+      [[ "$body" =~ ^job\ [^\ ]+:\ |止まりました ]] && set_now "生成" "（いまは生成していません）"
+    elif [[ "$body" =~ ^\[job\ [^]]+\]\  ]]; then   # 生成の進み具合
+      set_now "生成" "$body"
+      if (( now - t_prog >= PROGRESS_EVERY )); then t_prog=$now; printf '%s   %s\n' "$ts" "$body" | tee -a "$WORKLOG"; fi
+    elif [[ "$body" =~ ^待ち受け中|^稼働中 ]]; then   # 待ち受け中の様子・準備中の生存表示
+      set_now "様子" "$body"
+      if (( now - t_idle >= IDLE_EVERY )); then t_idle=$now; printf '%s   %s\n' "$ts" "$body" | tee -a "$WORKLOG"; fi
     fi
   done
 }
@@ -389,6 +409,14 @@ cmd_status() {
   fi
   load_vm
   [[ -n "$VM_SESSION" ]] && echo "確保中の GPU: $VM_GPU（$(cut -d' ' -f3 "$VMFILE") から）"
+  if [[ -f "$BEAT" ]]; then
+    local age=$(( $(date +%s) - $(stat -c %Y "$BEAT") ))
+    echo "ワーカーからの最後の出力: ${age} 秒前$( (( age > 300 )) && echo '（5分以上なにも来ていません）')"
+  fi
+  if [[ -s "$NOW" ]]; then
+    echo "--- いまの様子 ---"
+    awk -F'\t' '{ printf "%s（%s）: %s\n", $1, $2, $3 }' "$NOW"
+  fi
   [[ -f "$WORKLOG" ]] && { echo "--- 作業録の末尾（$WORKLOG）---"; tail -n 25 "$WORKLOG"; }
 }
 
