@@ -251,16 +251,8 @@ function updateDash(dt, p, game) {
 
 function endDash(p, game) {
   const D = p.dash, s = p.stats, w = W(p);
-  // 終点の「ふわっ」：枕のひと押し（多段ヒット）
-  const pr = s.dashWidth * 0.9;
-  for (const en of game.enemies) {
-    if (en.dead) continue;
-    const rr = en.r + pr;
-    if (dist2(p.x, p.y, en.x, en.y) < rr * rr) dashHit(p, game, en, p.x, p.y, 0.5, true);
-  }
-  game.fx.burst?.(p.x, p.y, '#fbf7ff', 8, 160, 0.5);
-  w.rings.push({ x: p.x, y: p.y, r: pr, life: 0.25, max: 0.25, color: '251,247,255' });
-  if (D.hits > 0) game.fx.addLight?.(p.x, p.y, 120 + D.hits * 12, 0.3, '#e9dcff');
+  const landHits = landingShockwave(p, game, D);
+  if (D.hits + landHits > 0) game.fx.addLight?.(p.x, p.y, 120 + (D.hits + landHits) * 12, 0.3, '#e9dcff');
   if (D.hits >= 6) game.fx.shake?.(Math.min(14, 3 + D.hits * 0.5));
   if (s.afterimage > 0) {
     w.trails.push({ x1: D.sx, y1: D.sy, x2: D.ex, y2: D.ey, life: 0.9 + 0.5 * s.afterimage, max: 0.9 + 0.5 * s.afterimage, tick: 0 });
@@ -271,6 +263,60 @@ function endDash(p, game) {
   p.dashGrace = 0.12;
   p.vx *= 0.15; p.vy *= 0.15;
   if (p.dashBuffer) { const b = p.dashBuffer; p.dashBuffer = null; performDash(p, game, b.x, b.y); }
+}
+
+/**
+ * 着地効果（標準装備）：突進の終点で枕をぽふっと叩きつけ、まわりの悪夢を押し返す小さな衝撃波。
+ * stats.landRadius（半径）/ landDamage（突進ダメージに対する倍率）/ landKnockback（押し返し、mass で割る）。
+ * 押し返しは中心ほど強い。ボスは押せない（takeDamage が無視する）、大きな悪夢は mass で弱まる。
+ * 戻り値：当たった数
+ */
+function landingShockwave(p, game, D) {
+  const s = p.stats;
+  const R = Math.max(30, s.landRadius ?? 84);
+  const mul = s.landDamage ?? 0.5;
+  const knock = s.landKnockback ?? 420;
+  const x = p.x, y = p.y;
+  let hits = 0, kills = 0;
+  for (let i = 0; i < game.enemies.length; i++) {
+    const en = game.enemies[i];
+    if (en.dead) continue;
+    const rr = en.r + R;
+    const d2 = dist2(x, y, en.x, en.y);
+    if (d2 >= rr * rr) continue;
+    const near = 1 - Math.min(1, Math.max(0, Math.sqrt(d2) - en.r) / R);   // 1=中心 … 0=縁
+    hits++;
+    if (mul > 0) {
+      const { dmg, crit } = rollDamage(s.dashDamage * mul, game);
+      // 押し返しの向き：着地点から外へ。真上に重なっていたら突進の向きへ
+      en.takeDamage(dmg, game, { x, y, vx: D ? D.nx : 0, vy: D ? D.ny : 0, crit, source: 'dash', knock: knock * (0.55 + 0.45 * near) });
+    } else if (!en.isBoss) {
+      const d = Math.sqrt(d2) || 1, k = knock * (0.55 + 0.45 * near) / (en.mass || 1);
+      en.kx = (en.kx || 0) + (en.x - x) / d * k; en.ky = (en.ky || 0) + (en.y - y) / d * k;
+    }
+    if (en.dead) kills++;
+    else if (en.isBoss || (en.mass || 1) >= 3) game.fx.burst?.(en.x + (x - en.x) * 0.5, en.y + (y - en.y) * 0.5, '#fff6d8', 3, 140, 0.3);
+  }
+  // 着地点の涙弾もはじき飛ばす
+  for (const b of game.enemyBullets) {
+    if (b.dead) continue;
+    const rr = R * 0.8 + b.r;
+    if (dist2(x, y, b.x, b.y) < rr * rr) { b.dead = true; game.fx.burst?.(b.x, b.y, '#bfe3ff', 3, 120, 0.3); }
+  }
+  // 見た目：速い芯の輪＋ひとまわり大きく柔らかい輪、足元のふわっ
+  const w = W(p);
+  w.rings.push({ x, y, r: R, life: 0.22, max: 0.22, color: '251,247,255' });
+  w.rings.push({ x, y, r: R * 1.35, life: 0.42, max: 0.42, color: '203,184,240' });
+  game.fx.burst?.(x, y, '#fbf7ff', 8 + Math.min(8, hits), 150 + R * 1.2, 0.45);
+  if (hits > 0) {
+    game.fx.burst?.(x, y, '#fff6d8', 6, R * 3, 0.35);
+    sfx(game, 'hit', 0.035);
+    game.fx.shake?.(Math.min(7, 2 + hits * 0.6));
+    // 手応え：着地の一撃にも小さなヒットストップ（突進の残り予算から）
+    const f = Math.min(kills > 0 ? 0.045 : 0.03, D ? D.stopBudget : 0.03);
+    if (f > 0.004) { if (D) D.stopBudget -= f; game.hitStop(f); }
+  }
+  return hits;
 }
 
 // ---- 連鎖 -------------------------------------------------------------------

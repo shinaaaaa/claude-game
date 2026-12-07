@@ -297,8 +297,8 @@ export class UI {
     // 操作説明
     const rows = [
       ['star', 'ネムが動いているあいだだけ、時間が流れるよ'],
-      tch ? ['feather', 'ドラッグで おさんぽ（時間が流れる）'] : ['feather', 'WASD / 矢印キーで おさんぽ'],
-      tch ? ['pillow', 'タップした場所へ ぎゅっと突進'] : ['pillow', 'クリック / Space で ぎゅっと突進'],
+      tch ? ['feather', '指をおいたまま ドラッグで おさんぽ'] : ['feather', 'WASD / 矢印キーで おさんぽ'],
+      tch ? ['pillow', 'シュッとスワイプした方向へ ぎゅっと突進'] : ['pillow', 'クリック / Space で ぎゅっと突進'],
       ['sparkle', '星のかけらで ゆめがどんどん強くなる'],
     ];
     const pw = port ? Math.min(460, W * 0.9) : Math.min(460, W * 0.42), rowH = 30, ph2 = rows.length * rowH + 20;

@@ -10,6 +10,7 @@ const DEF = {
   lightRadiusMul: 1, regen: 0, magnet: 90, critChance: 0.05, critMult: 2,
   shardsOnHit: 0, shardsOnKill: 0, shardDamage: 12, shardPierce: 0, shardHoming: 0,
   explodeOnKill: 0, healOnKill: 0, healOnExplode: 0, orbitals: 0, afterimage: 0, chainLightning: 0, comboDamage: 0,
+  landRadius: 84, landDamage: 0.5, landKnockback: 420,
 };
 
 const st = (p) => (p.stats ??= {});
@@ -99,6 +100,11 @@ export const UPGRADES = [
     apply: (p) => add(p, 'critChance', 0.08),
   },
   {
+    id: 'landing', name: 'ぽふんと着地', rarity: 'common', maxLevel: 4, color: '#e9dcff', icon: 'pillow',
+    desc: (lv) => `着地の衝撃波がひろがる。はんい ${step(lv, (l) => '+' + pct(l * 0.25))}、押しかえし ${step(lv, (l) => '+' + pct(l * 0.2))}`,
+    apply: (p) => { addPct(p, 'landRadius', 0.25); addPct(p, 'landKnockback', 0.2); },
+  },
+  {
     id: 'candy', name: 'とがった金平糖', rarity: 'common', maxLevel: 5, color: '#ffd1e0', icon: 'candy',
     desc: (lv) => `星のかけらのダメージ ${step(lv, (l) => '+' + pct(l * 0.3))}`,
     apply: (p) => addPct(p, 'shardDamage', 0.3),
@@ -159,6 +165,11 @@ export const UPGRADES = [
     id: 'cozy', name: 'ゆめごこち', rarity: 'rare', maxLevel: 5, color: '#f5b5c8', icon: 'combo',
     desc: (lv) => `コンボがつづくほど強くなる。10コンボごとダメージ ${step(lv, (l) => '+' + l * 5 + '%')}（100コンボまで）`,
     apply: (p) => add(p, 'comboDamage', 0.05),
+  },
+  {
+    id: 'thud', name: 'まくらドスン', rarity: 'rare', maxLevel: 4, color: '#ffd9e6', icon: 'burst',
+    desc: (lv) => `着地でまくらを思いきり叩きつける。衝撃波のダメージ 突進の ${pct(0.5 + lv * 0.4)} → ${pct(0.5 + (lv + 1) * 0.4)}`,
+    apply: (p) => { add(p, 'landDamage', 0.4); addPct(p, 'landKnockback', 0.1); },
   },
   {
     id: 'yumeutsutsu', name: 'ゆめうつつ', rarity: 'rare', maxLevel: 4, color: '#e8d4ff', icon: 'eye',

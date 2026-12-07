@@ -28,6 +28,10 @@ export const BASE_STATS = {
   afterimage: 0,         // 突進の軌跡が残るレベル（0=無効）
   chainLightning: 0,     // 流れ星チェインのレベル（0=無効）
   comboDamage: 0,        // 10 コンボごとのダメージ加算率（例 0.05 = +5%/10combo）
+  // 着地効果（突進の終わりに必ず出る衝撃波。将来キャラごとに差し替える）
+  landRadius: 84,        // 衝撃波の半径 px
+  landDamage: 0.5,       // 衝撃波のダメージ（突進ダメージに対する倍率）
+  landKnockback: 420,    // 押し返しの強さ（悪夢の mass で割る。ボスは押せない）
 };
 
 export class Player {
@@ -51,6 +55,7 @@ export class Player {
     this.hurtTimer = 0;
     this.moving = false;
     this.w = null; // weapons.js の内部状態
+    this.swipeCue = null;      // タッチのスワイプ突進の確認表示（drawPlayerOverlay）
   }
 
   get lightRadius() {
@@ -77,14 +82,30 @@ export class Player {
     if (this.dashCharges >= maxC) { this.dashCharges = maxC; this.chargeProgress = 0; }
 
     const mw = game.mouseWorld;
-    if (!this.dashing) this.aimAngle = Math.atan2(mw.y - this.y, mw.x - this.x);
-
-    // 突進入力
-    if (inp.mouse.clicked || inp.wasPressed('Space')) performDash(this, game, mw.x, mw.y);
-
-    // 移動（実時間）
     const a = inp.axis();
     const mag = Math.hypot(a.x, a.y);
+    if (!this.dashing) {
+      // タッチはマウスの位置に意味がないので、向きはスティックの方向
+      if (!inp.usingTouch) this.aimAngle = Math.atan2(mw.y - this.y, mw.x - this.x);
+      else if (mag > 0.2) this.aimAngle = Math.atan2(a.y, a.x);
+    }
+
+    // 突進入力：PC はクリック / Space でマウスの方向へ。タッチのタップは突進しない（UI 専用）
+    if ((inp.mouse.clicked && !inp.mouse.touch) || inp.wasPressed('Space')) performDash(this, game, mw.x, mw.y);
+    // タッチ：はじいた方向へ、いつも最大きょり（predictDash が届く範囲に丸める）
+    if (inp.swipes?.length) {
+      for (const sw of inp.swipes) {
+        const far = dashReach(this) * 4;
+        const tx = this.x + sw.dx * far, ty = this.y + sw.dy * far;
+        const pr = predictDash(this, game, tx, ty);
+        const ok = this.dashCharges >= 1 || this.dashing;
+        performDash(this, game, tx, ty);
+        // 確認の演出：指のなぞった筋（画面座標）と着地点（ワールド座標）を少しだけ
+        this.swipeCue = { sx: sw.sx, sy: sw.sy, ex: sw.ex, ey: sw.ey, lx: pr.ex, ly: pr.ey, t: game.realTime || 0, ok };
+      }
+    }
+
+    // 移動（実時間）
     this.moving = mag > 0;
     if (!this.dashing) {
       const nx = mag > 0 ? a.x / mag : 0, ny = mag > 0 ? a.y / mag : 0;
@@ -176,7 +197,47 @@ export function drawPlayerOverlay(ctx, game) {
   ctx.lineCap = 'round';
   drawReach(ctx, p, game, touch);
   drawChargePips(ctx, p, game, touch);
+  if (p.swipeCue) drawSwipeCue(ctx, p, game);
   ctx.restore();
+}
+
+const SWIPE_CUE = 0.38;   // スワイプの確認表示の長さ（実時間秒）
+/** スワイプ突進の確認：指でなぞった所に流れる筋と矢じり、着地点に一瞬の印 */
+function drawSwipeCue(ctx, p, game) {
+  const c = p.swipeCue, age = (game.realTime || 0) - c.t;
+  if (age < 0 || age > SWIPE_CUE) { p.swipeCue = null; return; }
+  const k = 1 - age / SWIPE_CUE;               // 1 → 0
+  const col = c.ok ? GOLD : PINK;
+  // 筋：画面に貼り付けたまま（カメラが動いても指の場所に残る）
+  const a = game.screenToWorld(c.sx, c.sy), b = game.screenToWorld(c.ex, c.ey);
+  let dx = b.x - a.x, dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+  const L = Math.max(len, 70);                  // 短いはじきでも読める長さに
+  const x0 = b.x - dx * L, y0 = b.y - dy * L;
+  const head = b.x + dx * 10 * (1 - k), hy = b.y + dy * 10 * (1 - k);
+  ctx.strokeStyle = `rgba(${col},${0.18 * k})`;
+  ctx.lineWidth = 14 * (0.6 + 0.4 * k);
+  ctx.beginPath(); ctx.moveTo(x0 + dx * L * (1 - k) * 0.5, y0 + dy * L * (1 - k) * 0.5); ctx.lineTo(head, hy); ctx.stroke();
+  ctx.strokeStyle = `rgba(${col},${0.75 * k})`;
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x0 + dx * L * (1 - k) * 0.5, y0 + dy * L * (1 - k) * 0.5); ctx.lineTo(head, hy); ctx.stroke();
+  // 矢じり
+  const s = 13, px = -dy, py = dx;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(head - dx * s + px * s * 0.7, hy - dy * s + py * s * 0.7);
+  ctx.lineTo(head, hy);
+  ctx.lineTo(head - dx * s - px * s * 0.7, hy - dy * s - py * s * 0.7);
+  ctx.stroke();
+  // 着地点：ひらく輪と星
+  if (c.ok) {
+    const r = 12 + 16 * (1 - k);
+    ctx.strokeStyle = `rgba(${GOLD},${0.85 * k})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(c.lx, c.ly, r, 0, TAU); ctx.stroke();
+    ctx.fillStyle = `rgba(${GOLD},${0.9 * k})`;
+    starPath(ctx, c.lx, c.ly, 5, 2.1); ctx.fill();
+  }
 }
 
 function drawReach(ctx, p, game, touch) {
@@ -187,16 +248,9 @@ function drawReach(ctx, p, game, touch) {
   const ok = p.dashCharges >= 1;
   const fail = p.dashFail > 0 ? p.dashFail / 0.45 : 0;
 
-  // 狙う場所：PC はマウス、タッチは「今離せば突進になる指」
-  let target = null, fade = 1;
-  if (touch) {
-    const tap = game.input.pendingTap?.();
-    if (tap && !game.ui?.hitPauseButton?.(tap.x, tap.y)) {
-      target = game.screenToWorld(tap.x, tap.y);
-      // 置いた瞬間にふわっと出て、タップ判定の時間切れが近づくと消える
-      fade = Math.min(1, tap.age / 0.06) * Math.min(1, tap.life / 0.25);
-    }
-  } else target = game.mouseWorld;
+  // 狙う場所：PC はマウス。タッチはスワイプの方向で決まるので、届く範囲の円だけ
+  const fade = 1;
+  const target = touch ? null : game.mouseWorld;
   const pr = target ? predictDash(p, game, target.x, target.y) : null;
 
   // 届く範囲の円（タッチは常に、PC は控えめに）

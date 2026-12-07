@@ -2,18 +2,41 @@
 // Coordinates are in logical canvas px (client px divided by the game's view scale).
 //
 // Touch scheme (phones, portrait friendly):
-//  - Drag anywhere  -> floating virtual joystick (move; time flows)
-//  - Quick tap      -> acts as a mouse click at that point (dash toward it / pick a card)
-//  Multi-touch works: one thumb on the joystick, the other taps.
+//  - Drag anywhere (finger held) -> floating virtual joystick (move; time flows)
+//  - Quick flick anywhere        -> dash in the flick direction (always the full dash range)
+//  - Plain tap                   -> a UI click (menus, pause button); never a dash
+//  Multi-touch works: one thumb holds the joystick while another finger flicks.
+//  The joystick finger itself can also flick: a fast whip right before lifting it.
+//
+// A flick is decided on release, so a held drag can never turn into a dash:
+//  - the touch lasted at most FLICK_MAX_TIME,
+//  - it travelled at least FLICK_MIN_DIST (start -> release),
+//  - and it was fast: average speed or the speed over the last ~70 ms >= FLICK_MIN_SPEED.
+// Thresholds are in CSS px (independent of the game's logical zoom), tuned for thumbs on phones.
 const STICK_RADIUS = 56;
-const TAP_MAX_MOVE = 14;
-const TAP_MAX_TIME = 260; // ms
+const TAP_MAX_MOVE = 14;        // logical px: more than this and a held finger becomes the joystick
+const TAP_MAX_TIME = 260;       // ms: a release later than 3x this is not a tap
+const TAP_WINDOW = TAP_MAX_TIME * 3;
+export const FLICK = {
+  MAX_TIME: 300,      // ms from touchstart to release
+  MIN_DIST: 34,       // CSS px from touchstart to release
+  MIN_SPEED: 0.42,    // CSS px/ms (= 420 px/s), average or recent
+  RECENT_MS: 70,      // window for the release speed
+  // a finger held longer than MAX_TIME (e.g. the joystick thumb) can still flick with a fast whip before lifting
+  WHIP_MIN_DIST: 44, // CSS px within WHIP_WINDOW before release
+  WHIP_MIN_SPEED: 0.9,
+  WHIP_WINDOW: 110,  // ms
+};
 
 export const input = {
   keys: new Set(),
   pressed: new Set(),
-  mouse: { x: 0, y: 0, down: false, clicked: false },
+  mouse: { x: 0, y: 0, down: false, clicked: false, touch: false }, // touch: this click came from a tap
   stick: { active: false, id: null, ox: 0, oy: 0, x: 0, y: 0, radius: STICK_RADIUS },
+  /** Flicks since the last endFrame(): {dx, dy (unit), sx, sy, ex, ey (logical screen px), t} */
+  swipes: [],
+  /** The latest flick (kept for the visual cue): same shape as swipes[i] */
+  lastSwipe: null,
   usingTouch: false,
   isDown(...codes) { return codes.some((c) => this.keys.has(c)); },
   wasPressed(...codes) { return codes.some((c) => this.pressed.has(c)); },
@@ -30,28 +53,38 @@ export const input = {
     }
     return { x, y };
   },
-  endFrame() { this.pressed.clear(); this.mouse.clicked = false; },
-  /**
-   * The newest finger that is still down and would become a tap (dash) if released now.
-   * -> {x, y, age (sec), life (0..1 of the tap window left)} in logical screen px, or null.
-   */
-  pendingTap() {
-    const now = performance.now(), st = this.stick;
-    let best = null;
-    for (const [id, r] of touches) {
-      if (r.moved || (st.active && st.id === id)) continue;
-      const age = now - r.t;
-      if (age >= TAP_WINDOW) continue;
-      if (!best || r.t > best.t) best = r;
-    }
-    if (!best) return null;
-    const age = now - best.t;
-    return { x: best.x, y: best.y, age: age / 1000, life: 1 - age / TAP_WINDOW };
-  },
+  endFrame() { this.pressed.clear(); this.mouse.clicked = false; this.mouse.touch = false; this.swipes.length = 0; },
 };
-// id -> {sx, sy, x, y, t, moved}; module level so pendingTap() can read it
+// id -> {sx, sy, x, y, t, moved, cs: [[clientX, clientY, ms], ...] recent samples}
 const touches = new Map();
-const TAP_WINDOW = TAP_MAX_TIME * 3; // ms: a release later than this is not a tap
+
+/**
+ * Classify a released touch as a flick. Points are client (CSS) px.
+ * -> {dx, dy, fx, fy} (unit direction and the start point of the stroke) or null.
+ */
+export function classifyFlick(rec, cx, cy, now) {
+  const F = FLICK, dur = Math.max(1, now - rec.t);
+  const s = rec.cs;
+  // speed over the last RECENT_MS (from the newest sample at least that old)
+  const recent = (win) => {
+    let k = s.length - 1;
+    while (k > 0 && now - s[k][2] < win) k--;
+    const [x0, y0, t0] = s[Math.max(0, k)];
+    const d = Math.hypot(cx - x0, cy - y0);
+    return { d, v: d / Math.max(1, now - t0), x0, y0 };
+  };
+  if (dur <= F.MAX_TIME) {
+    const d = Math.hypot(cx - rec.csx, cy - rec.csy);
+    if (d < F.MIN_DIST) return null;
+    const r = recent(F.RECENT_MS);
+    if (d / dur < F.MIN_SPEED && r.v < F.MIN_SPEED) return null;
+    return { dx: (cx - rec.csx) / d, dy: (cy - rec.csy) / d, fx: rec.csx, fy: rec.csy };
+  }
+  // a finger held longer (e.g. the joystick thumb): only a fast whip right before lifting counts
+  const r = recent(F.WHIP_WINDOW);
+  if (r.d < F.WHIP_MIN_DIST || r.v < F.WHIP_MIN_SPEED) return null;
+  return { dx: (cx - r.x0) / r.d, dy: (cy - r.y0) / r.d, fx: r.x0, fy: r.y0 };
+}
 
 export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
   let gestured = false;
@@ -69,31 +102,42 @@ export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
   canvas.addEventListener('mousedown', (e) => {
     input.usingTouch = false;
     input.mouse.x = lx(e.clientX); input.mouse.y = lx(e.clientY);
-    input.mouse.down = true; input.mouse.clicked = true; gesture();
+    input.mouse.down = true; input.mouse.clicked = true; input.mouse.touch = false; gesture();
   });
   window.addEventListener('mouseup', () => { input.mouse.down = false; });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ---- touch ----
   const opts = { passive: false };
+  const sample = (rec, t, now) => {
+    rec.cs.push([t.clientX, t.clientY, now]);
+    // keep ~250 ms of history (and at least a few points)
+    while (rec.cs.length > 4 && now - rec.cs[0][2] > 250) rec.cs.shift();
+  };
+  // Event time (when the OS saw the touch), not handler time: a janky frame must not turn a flick into a drag.
+  // (Very old WebKit used epoch ms for timeStamp: fall back to the handler time there.)
+  const evNow = (e) => (e.timeStamp > 0 && e.timeStamp < 1e11 ? e.timeStamp : performance.now());
   canvas.addEventListener('touchstart', (e) => {
     e.preventDefault(); input.usingTouch = true; gesture();
+    const now = evNow(e);
     for (const t of e.changedTouches) {
       const x = lx(t.clientX), y = lx(t.clientY);
-      touches.set(t.identifier, { sx: x, sy: y, x, y, t: performance.now(), moved: false });
+      touches.set(t.identifier, { sx: x, sy: y, x, y, t: now, moved: false, csx: t.clientX, csy: t.clientY, cs: [[t.clientX, t.clientY, now]] });
       input.mouse.x = x; input.mouse.y = y; // hover position for UI highlight
     }
   }, opts);
   canvas.addEventListener('touchmove', (e) => {
     e.preventDefault();
-    const st = input.stick;
+    const st = input.stick, now = evNow(e);
     for (const t of e.changedTouches) {
       const rec = touches.get(t.identifier); if (!rec) continue;
       const x = lx(t.clientX), y = lx(t.clientY);
       rec.x = x; rec.y = y;
-      if (!rec.moved && Math.hypot(x - rec.sx, y - rec.sy) > TAP_MAX_MOVE && !st.active) {
+      sample(rec, t, now);
+      if (!rec.moved && Math.hypot(x - rec.sx, y - rec.sy) > TAP_MAX_MOVE) {
         rec.moved = true;
-        st.active = true; st.id = t.identifier; st.ox = rec.sx; st.oy = rec.sy;
+        // the first moving finger drives the joystick; others can only flick
+        if (!st.active) { st.active = true; st.id = t.identifier; st.ox = rec.sx; st.oy = rec.sy; }
       }
       if (st.active && st.id === t.identifier) {
         st.x = x; st.y = y;
@@ -105,13 +149,23 @@ export function attachInput(canvas, onFirstGesture, getScale = () => 1) {
   }, opts);
   const end = (e) => {
     e.preventDefault();
-    const st = input.stick;
+    const st = input.stick, now = evNow(e);
     for (const t of e.changedTouches) {
       const rec = touches.get(t.identifier); touches.delete(t.identifier);
-      if (st.active && st.id === t.identifier) { st.active = false; st.id = null; continue; }
-      if (rec && !rec.moved && performance.now() - rec.t < TAP_WINDOW) {
+      const isStick = st.active && st.id === t.identifier;
+      if (isStick) { st.active = false; st.id = null; }
+      if (!rec) continue;
+      if (e.type === 'touchend') {
+        const f = classifyFlick(rec, t.clientX, t.clientY, now);
+        if (f) {
+          const sw = { dx: f.dx, dy: f.dy, sx: lx(f.fx), sy: lx(f.fy), ex: lx(t.clientX), ey: lx(t.clientY), t: now };
+          input.swipes.push(sw); input.lastSwipe = sw;
+          continue;
+        }
+      }
+      if (!isStick && !rec.moved && now - rec.t < TAP_WINDOW && e.type === 'touchend') {
         input.mouse.x = lx(t.clientX); input.mouse.y = lx(t.clientY);
-        input.mouse.clicked = true; // a tap acts like a click
+        input.mouse.clicked = true; input.mouse.touch = true; // a tap acts like a click (UI only)
       }
     }
   };
