@@ -1,5 +1,5 @@
 // Offline support: cache every game file; serve from cache, refresh in the background.
-const CACHE = 'nemu-v12';
+const CACHE = 'nemu-v13';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/favicon-32.png', './icons/apple-touch-icon.png', './favicon.ico',
   './src/main.js', './src/game.js', './src/input.js', './src/util.js', './src/player.js', './src/weapons.js',

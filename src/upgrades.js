@@ -1,7 +1,7 @@
 // 強化（星のかけらで育つ、ネムのゆめの力）
 // UPGRADES: {id, name, desc(level), maxLevel, color, rarity, kind, icon, apply(player, game, level)}
 //   kind: 'weapon'（わざ：戦闘中のレベルアップだけ、戦闘ごとに 0 から）| 'passive'（おまもり：報酬・お店・休憩・イベント、一夜のあいだ残る）。
-//   枠の数は SLOTS（わざ 6・おまもり 6）。
+//   枠の数は SLOTS（わざ 4・おまもり 4）。
 //   進化（rarity 'evolution'）は {base, partner} を持ち、requires = {base: 最大, partner: 1} を自動で作る
 //   （「わざ A を最大 ＋ おまもり B を所持」）。条件がそろうと、戦闘中の次のレベルアップの先頭に出る。
 //   desc(level) の level は「現在のレベル」（未取得なら 0）。現在 → 次レベルの効果を返す。
@@ -327,7 +327,7 @@ export function weightedPick(list, weights, rnd = Math.random) {
 
 // ---- 戦闘中のレベルアップ（わざ だけ。戦闘ごとに 0 から） --------------------------------------
 /** 所持枠の数（わざ・おまもり）。ここ 1 か所で決める */
-export const SLOTS = { weapon: 6, passive: 6 };
+export const SLOTS = { weapon: 4, passive: 4 };
 /** 戦闘中に持っている わざ（進化前の id）。進化しても枠は同じ */
 export function heldWeapons(game) {
   return UPGRADES.filter((u) => u.kind === 'weapon' && u.rarity !== 'evolution' && levelOf(game, u.id) > 0).map((u) => u.id);
