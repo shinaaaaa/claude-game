@@ -32,11 +32,19 @@
 - 世界時間 5 分でボス「夜喰い月（よぐいづき）」出現。泣き顔の大きな黒い月。倒せば夜明け（勝利）。
 
 ## 操作
-- WASD / 矢印: 移動（時間が流れる）
-- マウス: 照準。**左クリック / Space: ぎゅっと突進**
-- 1/2/3 またはクリック: レベルアップ選択
-- P / Esc: ポーズ、M: ミュート
-- Enter / クリック: スタート、リトライ
+**スマホ（縦・片手の親指だけ。2026-12-08 一本指の作り直し）**
+- なぞる＝移動（指が動いているあいだだけ時間が流れる）。離す＝時間が止まる（「時間がとまってる」の札）。
+- はじく＝その方向へ最大距離の突進。遅すぎるストロークは突進しない（はじめの 3 回は「もっと すばやく はじくと 突進するよ」）。
+- 誤操作のガード（`src/input.js` の `FLICK`）：長くなぞったあと逆向きに跳ね返る指（親指の戻り）は無視、画面の左右 24px から始まるはじき（戻るジェスチャー）は無視。
+- 下のボタン帯：中央に「流れ星」（見た目 72dp・当たり 44dp 半径、`H − safe − 60dp`）、角に ポーズ（44/56dp、持つ手の設定で左右反転）。ボタンに置いた指は、ボタンの外へ滑らせたらスティックになる（必殺は出ない）。
+- 必殺「おやすみの流れ星」：ゲージ満タンでボタン。世界が止まり、狙った悪夢にリングと鈴 3 つ。**3 つめの鈴でどこでもタップ**＝いいかんじ／ぴったり。押さなければ遅れて「えいっ」（ok）。設定：ふつう／ゆるめ（窓 1.5 倍）／いつも成功（いつも いいかんじ）。
+- メニュー：上 35% は読むだけ、えらぶのは画面の 60〜95%。ボタン 48dp 以上・決定 56dp。カードは「タップでえらぶ → もう一度タップ／下の決定ボタン」の二段階。
+**PC**
+- WASD / 矢印: 移動（時間が流れる）。マウス: 照準。**左クリック / Space: ぎゅっと突進**
+- E / 右クリック: 流れ星（判定は Space / クリック）
+- 1/2/3 またはクリック: レベルアップ選択、R: ねがえり（引き直し）
+- 報酬・お店：数字でえらぶ → Enter、R: ひつじで引き直し、S: なにも とらない
+- P / Esc: ポーズ、M: ミュート。Enter / クリック: スタート、リトライ
 
 ## 技術
 - 素の JavaScript（ES Modules）+ WebAudio。ビルド不要。
@@ -179,8 +187,10 @@ export function dropFromEnemy(enemy, game)
 ```
 export const UPGRADES   // {id, name, desc(level), maxLevel, color, rarity, kind:'weapon'|'passive', base?, partner?, requires?, apply}
 export const EVO_OF, EVO_PARTNER_OF, KIND_LABEL; export function kindOf(u), evoRecipeText(evo), requirementsMet(...)
-export function rollUpgrades(game, n = 3)          // 戦闘中のレベルアップ（一時強化）。進化は出ない
-export function applyUpgrade(game, upgrade, quiet = false)
+export const SLOTS = {weapon:6, passive:6}; export function heldWeapons(game)
+export function readyEvos(game)                    // わざ Lv4 ＋ 相方のおまもり（永続 or この戦闘）→ しんか できる
+export function rollUpgrades(game, n = 3, {reroll, exclude, keep})  // 戦闘中のレベルアップ＝わざ。しんかが出せるなら先頭、なければ「しんかへの道」のわざ（.pin）
+export function applyUpgrade(game, upgrade, quiet = false); export function evoHint(u)
 ```
 
 ### `src/run.js`（Phase B・ラン）
@@ -188,12 +198,25 @@ export function applyUpgrade(game, upgrade, quiet = false)
 FLOORS=10（＋ボス）, LANES=4, SLOT_MAX=6, BATTLE_TIME=60, BOSS_HP, floorBase(f), ELITE_HP_MUL(f), CURSES, EVENTS
 generateMap(seed)  // 交差しない 4 本の道。マスの種類のルール：1 階は戦闘、ボス前は休憩、強敵・休憩は 4 階から、お店は 3 階から、同じ特殊マスは続かない
 newRun(seed) / serialize / deserialize   // localStorage 'nemu-stardust-run'（save.js）に JSON で保存
-choices(run), nodeById, permLevels, slotOf, canTake → 'up'|'new'|'full'|'max'|'evo', takeUpgrade(run, u, replaceIndex)
-readyEvolutions(run), rollPerm(run, n, opt), rollShop(run), battleConfig(run, node), applyBuild(run, game, applyFn)
+choices(run), nodeById, permLevels, slotOf, canTake → 'up'|'new'|'full'|'max'（おまもりだけ）, takeUpgrade(run, u, replaceIndex) → {ok, evoFor}
+rollPerm(run, n, {rare, exclude, noPath, reroll, keep}) → おまもりの配列（.pin＝しんかへの道の札）, rollShop(run), battleConfig(run, node), applyBuild(run, game, applyFn)
+SHEEP_START=1, SHEEP_MAX=3, sheepCap(run), addSheep(run, n), noteWeapons(run, levels)（よく使うわざ）, evoPathStep(run)
+// セーブ v2。v1 は deserialize で移行（わざの枠は捨てる、net → lantern）
+```
+### `src/special.js`（必殺「おやすみの流れ星」）
+```
+GAUGE_MAX=100, RING_T=0.8, BELL_GAP, AUTO_LATE=0.25, WIN={perfect:0.08, good:0.18}, GRADES, SPECIAL_MUL
+newSpecial(), isReady(game), addGauge(game, n), requestSpecial(game) → 'fired'|'queued'|'empty'|'none'|null
+updateSpecial(game, dt, pressesAgo)   // 世界は止まる。押した時刻（実時間・イベントの timeStamp）で判定。リングも実時間で進む（game.fixedStep のときは dt）
+ringState(A, r)                       // 描画用
+```
+### `src/view.js`
+```
+safeArea()（--sa-* を読む、最低 12dp）, hudLayout(game) → {k, special:{x,y,r,vr}, pause:{…}, top, bottom, left, side}, isTall, cameraOffsetY
 ```
 ### `src/runui.js`（Phase B・ラン画面）
 `RunUI`：地図・報酬・お店・休憩・イベント・ビルド一覧を 2D オーバーレイに描く。`draw(ctx, state)`、`action(input)`（タップ／クリック／キー）。
-所持枠パネル（わざ 6・おまもり 6）と進化のヒント（「A を最大 ＋ B を所持で しんか」）はどの画面でも同じ部品。
+上にタイトル・星明かり・おまもり 6 枠の一列・ひつじ。カードは下から積む。いっぱいのときは下からのシート（えらぶ → 確定）。進化のヒント（「この おまもり があると『A』が『B』に しんか できる」）。地図はえらべる段が ~70% の高さ、指でなぞると上下にずれる、下に「ここへ すすむ」。
 
 ### `src/ui.js`
 ```
@@ -275,7 +298,9 @@ export class AudioManager {
 - 必要XP: `5 + n*4 + n^1.5`、敵の同時最大 ~300、最小 timeScale 0.04
 
 ## テスト
-`node tests/smoke.mjs [秒] [スクショパス]` — Playwright で自動プレイ、コンソールエラー無しを確認（headless の GL ドライバの「GPU stall due to ReadPixels」は無視）。
+`node tests/smoke.mjs [秒] [スクショパス]` — Playwright で自動プレイ、コンソールエラー無しを確認（headless の GL ドライバの「GPU stall due to ReadPixels」は無視）。流れ星（タイミング押し）・ねがえり・ひつじの引き直し・二段階の決定も確かめる。
+`node tests/touch.mjs` — Pixel 7 のタッチ（DevTools の touch イベント、各イベントに時刻つき）：なぞる移動、離すと停止、はじく突進、跳ね返りと端からのはじきを無視、流れ星ボタンのタップ／滑らせたらスティック、3 つめの鈴のタップ。headless のソフト GL が遅いのでピクセル比は 1（`DPR=2.625` で実機と同じ）。
+`node tests/screens.mjs <出力先>` — 縦 412×915 の全画面と PC のスクショ。
 `node tests/perf.mjs` — 上記「演出の負荷」参照。
 
 ## 今後やりたいこと（ユーザー要望・2026-12-06）
@@ -358,3 +383,13 @@ export class AudioManager {
 - **進化の到達（2026-12-07・20 夜ずつ、`node tests/balance.mjs 20 aim,human,casual`）**: aim（最初のわざの進化を狙い続けるボット）＝進化 90%（ボスまで着いた夜は 18/18）、はじめての進化は 5〜7 階（平均 5.8）、勝ち 15/20、ボス撃破 45〜155 秒（平均 93）。human＝進化 90%（5〜7 階）、勝ち 14/20、ボス平均 101 秒。casual（でたらめに選ぶ）＝進化 25%（9〜10 階）、勝ち 4/20（強敵・序盤の戦闘で負ける＝「適当だと負ける」はそのまま）。一夜 14 分前後。ボス撃破が 60 秒を切るのは槍＋別の進化、120 秒を超えるのはわざ 1 つだけのねむりひめ（流星雨）など、ビルドが細いとき。
 - ボット：`aim`＝human と同じ操作で、いちばん近い進化の道の札・休憩・お店を優先し、進化するまでは「？」より戦闘を選ぶ。`aim:<わざ id>`＝そのわざ Lv1 を持って始める（特定の進化の確認用）。
 - Phase C 用のフック：`game.battle`、`WaveDirector.effT`、`Player.chargeLevel`（止まっている間に貯まる）。
+
+## 一本指の作り直し 実装メモ（2026-12-08、案 A）
+- **わざ と おまもり**: わざ（武器）は戦闘中のレベルアップだけで手に入り、戦闘ごとにリセット（最大 Lv4・6 枠）。おまもり（パッシブ）は報酬・お店・休憩・「？」だけで、一夜ずっと残る（6 枠、いっぱいなら入れ替え か なにも とらない）。鈴・星は おまもり。ランタンが網を吸収。
+- **しんか**: 戦闘の中で起きる。わざ Lv4 ＋ 相方のおまもり → 次のレベルアップの先頭に しんか、選ぶとカットイン「しんか！」。カードにレシピを表示。相方のおまもりを持っていれば、その道のわざが必ず 1 枚（📌 しんかへの道）。報酬にも「よく使う わざ」の相方が 1 枚入る。
+- **ねがえり**（レベルアップの引き直し）：1 戦 1 回、強敵・ボス 2 回。ピンの札は残す。
+- **ひつじ**（報酬・お店の引き直し）：はじめ 1、上限 3（ひつじ数え ＋1、ひつじ数えは突進の回復も残す）。休憩 ＋1、強敵 ＋1、ひつじのイベント ＋2、「なにも とらない（🐑 ＋1）」、お店の入れかえは 1 回の来店に 1 度。
+- **休憩**: 星明かり回復 か おまもり 1 つ +1（どちらも 🐑 ＋1）。
+- **ペース**: 必要 XP に階の倍率 `xpMul = 1/(1 + 0.15·floor)`。後半の階はレベルアップの前払い（戦闘 min(3, ⌊f/3⌋)、強敵 2+⌊f/4⌋、ボス 3）。レベルアップは移動中・突進中・必殺中は開かず、止まったときか 0.6 秒後に開く（開いた直後 0.35 秒はタップを受けない）。BOSS_HP 20000 → 34000（わざが毎戦リセットされ、戦闘中に しんか まで育つため）。
+- **画面**: カメラはネムを高さ 45% に。指の下に隠れた危険は画面下端に赤い三角。HUD は上の帯（わざアイコン 1 列・最大 12＋n、その下に「時間がとまってる」）。
+- **ボット（`node tests/balance.mjs 12 aim,human,casual`、縦 390×844、12 夜ずつ）**: human 勝ち 67%（目標 55〜70）、casual の最初の強敵までに負け 42%（30〜50）、通常戦 60 秒、ボス撃破 aim 平均 90 秒・human 99 秒（60〜120）、ボスへのダメージの流れ星の割合 10%（9〜16）、通常戦のレベルアップ 8.2 回（5〜11）、aim の しんか 92% の夜（≥90）、ボス戦の被ダメのうちボス本体 50%（≥30）。casual はボス撃破 190 秒・勝ち 33%（でたらめに選ぶと しんか 58%）。
