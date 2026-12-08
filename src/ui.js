@@ -3,8 +3,9 @@
 // 変化があったときと間引いた間隔でだけ描き直す（drawOverlay）。プレイ中は 2D キャンバスを一度消したら触らない。
 import { drawNemuPortrait, drawNemuFramed, LINES, portraitArt } from './characters.js';
 import { loadSave, MEMORIES, markSeen, hasUnseen } from './save.js';
-import { RARITY, getUpgrade } from './upgrades.js';
+import { RARITY, getUpgrade, evoHint, EVO_OF } from './upgrades.js';
 import { input } from './input.js';
+import { hudLayout } from './view.js';
 import { RunUI } from './runui.js';
 import * as RUN from './run.js';
 import { C, TAU, font, clamp, pick, easeOutCubic, easeOutBack, fmt, rr, starPath, softStar, sparkle, heartPath, wrapText, outlined,
@@ -51,6 +52,9 @@ export class UI {
     this.eventResult = null;   // イベントの結果の文
     this.bannerInfo = null;    // HUD の帯 {title, sub}（ボス・強敵・クリア）
     this.pauseBtns = {};
+    this.pauseHits = [];
+    this.confirmTitle = 0;
+    this.reroll = null;        // 引き直しの演出 {where, t}
     this.confirmNew = 0;
   }
 
@@ -126,19 +130,16 @@ export class UI {
   get portrait() { return this.H > this.W; }
   /** タッチ操作中 */
   get touch() { return !!input.usingTouch; }
+  /** dp（CSS px）→ 論理 px */
+  get dpk() { return 1 / (this.game.viewScale || 1); }
+  /** セーフエリアの下（論理 px） */
+  get safeB() { return hudLayout(this.game).bottom; }
+  get safeT() { return hudLayout(this.game).top; }
 
-  /** 縦長またはタッチ時に右上へ出すポーズボタンの矩形（出さないときは null） */
+  /** 一時停止ボタン（利き手と反対の下すみ。src/view.js の hudLayout）の見た目の矩形 */
   pauseButtonRect() {
-    if (!(this.portrait || this.touch)) return null;
-    const s = 44;
-    return { x: this.W - 10 - s, y: 22, w: s, h: s };
-  }
-  /** game.js が playing 中のタップで先に判定する。true ならポーズにする */
-  hitPauseButton(sx, sy) {
-    const r = this.pauseButtonRect();
-    if (!r || this.game.state !== 'playing') return false;
-    const pad = 6;
-    return sx >= r.x - pad && sx <= r.x + r.w + pad && sy >= r.y - pad && sy <= r.y + r.h + pad;
+    const P = hudLayout(this.game).pause;
+    return { x: P.x - P.vr, y: P.y - P.vr, w: P.vr * 2, h: P.vr * 2 };
   }
   // ---- 状態 ----------------------------------------------------------------
   update(dt) {
@@ -162,6 +163,7 @@ export class UI {
     for (const o of this.toasts) o.t += dt;
     this.toasts = this.toasts.filter((o) => o.t < 3.2);
     if (this.evoFx) { this.evoFx.t += dt; if (this.evoFx.t > 2.4) this.evoFx = null; }
+    if (this.reroll) { this.reroll.t += dt; if (this.reroll.t > 0.9) this.reroll = null; }
     if (this.confirmNew > 0) this.confirmNew -= dt;
     if (this.bubble) { this.bubble.t += dt; if (this.bubble.t > this.bubble.dur) this.bubble = null; }
     if (this.cut) { this.cut.t += dt; if (this.cut.t > 1.2) this.cut = null; }
@@ -210,6 +212,9 @@ export class UI {
   }
 
   onUpgradeApplied(u, lv) { this.newUp = { id: u.id, t: 0, lv }; this.buildVersion++; }
+  /** 引き直し：ひつじがぴょんと跳ねて、カードがくるっと裏返る */
+  onReroll(where) { this.reroll = { where, t: 0 }; if (where === 'levelup') this.lvl.t = 0.3; }
+  onLevelUpOpen() { this.lvRerollR = null; }
 
   buildList() {
     const levels = this.game.upgradeLevels || {};
@@ -219,17 +224,20 @@ export class UI {
       if (!u || u.rarity === 'fallback' || !lv) continue;
       out.push({ u, lv });
     }
-    out.sort((a, b) => (b.u.rarity === 'evolution') - (a.u.rarity === 'evolution'));
-    return out;
+    const rank = (u) => (u.rarity === 'evolution' ? 0 : u.kind === 'weapon' ? 1 : 2);
+    out.sort((a, b) => rank(a.u) - rank(b.u));
+    // 進化したわざは、進化だけを出す（もとのわざは同じ枠）
+    const evolved = new Set(out.filter((o) => o.u.rarity === 'evolution').map((o) => o.u.base));
+    return out.filter((o) => !evolved.has(o.u.id));
   }
 
   /** 一夜の永続ビルド（結果画面） */
   permList() {
     const run = this.game.run, out = [];
     if (!run) return out;
-    for (const k of ['weapon', 'passive']) for (const sl of run.slots[k]) {
-      const u = getUpgrade(sl.evo || sl.id);
-      if (u) out.push({ u, lv: sl.evo ? 1 : sl.lv });
+    for (const sl of run.slots.passive) {
+      const u = getUpgrade(sl.id);
+      if (u) out.push({ u, lv: sl.lv });
     }
     out.sort((a, b) => (b.u.rarity === 'evolution') - (a.u.rarity === 'evolution'));
     return out;
@@ -286,7 +294,8 @@ export class UI {
   handleClick(sx, sy) {
     const g = this.game;
     if (g.state !== 'levelup') return;
-    if (this.lvl.t < 0.45) return; // 突進の連打で誤選択しないように
+    if (g.levelUpLock > 0) return; // 突進の連打で誤選択しないように
+    if (this.lvRerollR && hit(this.lvRerollR, sx, sy, 6)) { g.rerollLevelUp(); return; }
     this.cards.forEach((c, i) => {
       if (sx >= c.x && sx <= c.x + c.w && sy >= c.y && sy <= c.y + c.h) g.chooseUpgrade(i);
     });
@@ -786,7 +795,7 @@ export class UI {
     this.logoText(ctx, 'レベルアップ！', 0, 0, Math.min(40, W * 0.04));
     ctx.restore();
     ctx.font = font(14, 700); ctx.fillStyle = `rgba(236,228,255,${a})`;
-    ctx.fillText(`Lv ${g.stats.level} — ほしいゆめを ひとつ えらんでね`, mid, cy - 26);
+    ctx.fillText(`Lv ${g.stats.level} — わざを ひとつ えらんでね${g.levelUpQueue > 0 ? `（あと ${g.levelUpQueue}）` : ''}`, mid, cy - 26);
 
     // ネムのセリフ
     if (this.lvl.line) {
@@ -816,20 +825,23 @@ export class UI {
       const rect = { x, y, w: cw, h: ch };
       this.cards.push(rect);
       if (k <= 0) return;
-      const hover = !this.touch && t > 0.45 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
-      this.drawCard(ctx, u, i, x, y + (1 - k) * 50 - (hover ? 8 : 0), cw, ch, clamp(k, 0, 1), hover);
+      const hover = !this.touch && g.levelUpLock <= 0 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
+      this.drawCard(ctx, u, i, x, y + (1 - k) * 50 - (hover ? 8 : 0), cw, ch, clamp(k, 0, 1), hover, false, u.id === ups.pin);
     });
 
     ctx.font = font(13, 700); ctx.fillStyle = `rgba(214,200,255,${0.8 * a})`; ctx.textAlign = 'center';
-    ctx.fillText(this.touch ? 'タップで えらぶ' : '1 / 2 / 3 キー か クリックで えらぶ', mid, cy + ch + 30);
+    ctx.fillText(this.touch ? 'タップで えらぶ' : '1 / 2 / 3 キー か クリックで えらぶ（R：ねがえり）', mid, cy + ch + 30);
+    this.drawRerollButton(ctx, x0 + total - 170, cy + ch + 50, 170, 50);
     ctx.restore();
   }
 
-  /** 縦長：上部にネムのカットイン、カード 3 枚を縦に並べる */
+  /**
+   * 縦長：上 35% は読むだけ（ネムのカットイン・見出し・のこり回数）。カードは 37〜86%、
+   * いちばん下（親指の届くところ）に「ねがえり」。カードはまるごと 1 タップで決まる。
+   */
   drawLevelUpPortrait(ctx, ups, t, a) {
-    const g = this.game, W = this.W, H = this.H;
-    const topH = H * 0.22;
-    // 上部の帯（ネムのカットイン）
+    const g = this.game, W = this.W, H = this.H, k = this.dpk;
+    const topH = H * 0.3;
     const nk = easeOutCubic((t - 0.05) / 0.4);
     ctx.save();
     ctx.globalAlpha = nk;
@@ -843,8 +855,8 @@ export class UI {
     bg.addColorStop(0, 'rgba(34,26,72,0.94)'); bg.addColorStop(1, 'rgba(92,74,150,0.9)');
     ctx.fillStyle = bg; ctx.fill();
     ctx.save(); band(); ctx.clip();
-    const nx = W * 0.22 - (1 - nk) * W * 0.4;
-    try { drawNemuFramed(ctx, nx, topH * 0.5, topH * 0.62, this.lvl.expr, this.t); } catch { /* noop */ }
+    const nx = W * 0.2 - (1 - nk) * W * 0.4;
+    try { drawNemuFramed(ctx, nx, this.safeT + (topH - this.safeT) * 0.52, (topH - this.safeT) * 0.66, this.lvl.expr, this.t); } catch { /* noop */ }
     ctx.restore();
     ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
     ctx.beginPath();
@@ -852,30 +864,31 @@ export class UI {
     ctx.stroke();
     ctx.restore();
 
-    // 見出し（右側）
-    const hx = W * 0.66;
+    // 見出し（右側）。しんかがあれば「しんか！」
+    const evo = ups[0]?.rarity === 'evolution';
+    const hx = W * 0.64, hy = this.safeT + (topH - this.safeT) * 0.3;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const hs = Math.min(40, W * 0.075);
+    const hs = Math.min(38, W * 0.07);
     const hk = easeOutBack(t / 0.4);
     ctx.save();
-    ctx.translate(hx, H * 0.055); ctx.scale(hk, hk);
+    ctx.translate(hx, hy); ctx.scale(hk, hk);
     ctx.font = font(hs, 900);
-    this.logoText(ctx, 'レベルアップ！', 0, 0, hs);
+    this.logoText(ctx, evo ? 'しんか できる！' : 'レベルアップ！', 0, 0, hs);
     ctx.restore();
     ctx.font = font(14, 700); ctx.fillStyle = `rgba(236,228,255,${a})`;
-    ctx.fillText(`Lv ${g.stats.level}　ほしいゆめを えらんでね`, hx, H * 0.055 + hs * 0.95);
+    const left = g.levelUpQueue > 0 ? `　あと ${g.levelUpQueue}` : '';
+    ctx.fillText(`Lv ${g.stats.level}　わざを ひとつ えらんでね${left}`, hx, hy + hs * 0.9, W * 0.6);
     if (this.lvl.line) {
       const bk = easeOutBack((t - 0.25) / 0.35);
       if (bk > 0) {
         ctx.save();
         ctx.globalAlpha = clamp((t - 0.25) / 0.2, 0, 1);
-        ctx.font = font(16, 800);
+        ctx.font = font(15, 800);
         const tw = Math.min(ctx.measureText(this.lvl.line).width + 34, W * 0.6);
-        const by = H * 0.055 + hs * 0.95 + 46, bx = hx - tw / 2;
+        const by = hy + hs * 0.9 + 40, bx = hx - tw / 2;
         ctx.translate(hx, by); ctx.scale(bk, bk); ctx.translate(-hx, -by);
         ctx.fillStyle = 'rgba(252,249,255,0.96)'; ctx.shadowColor = 'rgba(180,160,255,0.6)'; ctx.shadowBlur = 14;
-        rr(ctx, bx, by - 20, tw, 40, 20); ctx.fill(); ctx.shadowBlur = 0;
-        // しっぽはネム（左）へ
+        rr(ctx, bx, by - 18, tw, 36, 18); ctx.fill(); ctx.shadowBlur = 0;
         ctx.beginPath(); ctx.moveTo(bx + 4, by - 6); ctx.lineTo(bx - 14, by + 2); ctx.lineTo(bx + 6, by + 8); ctx.fill();
         ctx.fillStyle = C.ink;
         ctx.fillText(this.lvl.line, hx, by + 1, tw - 20);
@@ -883,28 +896,55 @@ export class UI {
       }
     }
 
-    // カード（縦並び・横長）
-    const gap = 16;
-    const cw = W * 0.88, x = (W - cw) / 2;
-    const top = topH + 6, bottom = H * 0.95 - 26;
-    const ch = Math.min(215, (bottom - top - gap * 2) / 3);
+    // カード（縦並び・横長）：37% 〜 下のボタンの上
+    const btnH = Math.max(48 * k, 52), bottomY = H - this.safeB - 10 * k - btnH;
+    const gap = 12;
+    const cw = Math.min(W - 28, 600), x = (W - cw) / 2;
+    const top = H * 0.37, bottom = bottomY - 14;
+    const ch = Math.min(220, (bottom - top - gap * 2) / 3);
     const total = ch * ups.length + gap * (ups.length - 1);
-    const y0 = top + Math.max(0, (bottom - top - total) / 2);
+    const y0 = bottom - total;
     const m = g.input?.mouse || { x: -1, y: -1 };
+    const flip = this.reroll?.where === 'levelup' ? clamp(this.reroll.t / 0.35, 0, 1) : 1;
     this.cards = [];
     ups.forEach((u, i) => {
-      const k = easeOutBack((t - 0.1 - i * 0.08) / 0.4);
+      const kk = easeOutBack((t - 0.1 - i * 0.08) / 0.4);
       const y = y0 + i * (ch + gap);
       this.cards.push({ x, y, w: cw, h: ch });
-      if (k <= 0) return;
-      const hover = !this.touch && t > 0.45 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
-      this.drawCard(ctx, u, i, x + (1 - k) * 60, y - (hover ? 4 : 0), cw, ch, clamp(k, 0, 1), hover, true);
+      if (kk <= 0) return;
+      const hover = !this.touch && g.levelUpLock <= 0 && m.x >= x && m.x <= x + cw && m.y >= y && m.y <= y + ch;
+      ctx.save();
+      if (flip < 1 && u.id !== ups.pin) { const f = Math.abs(Math.cos(flip * Math.PI)); ctx.translate(x + cw / 2, 0); ctx.scale(1, 1); ctx.translate(-(x + cw / 2), 0); ctx.translate(0, y + ch / 2); ctx.scale(1, Math.max(0.05, f)); ctx.translate(0, -(y + ch / 2)); }
+      this.drawCard(ctx, u, i, x + (1 - kk) * 60, y - (hover ? 4 : 0), cw, ch, clamp(kk, 0, 1), hover, true, u.id === ups.pin);
+      ctx.restore();
     });
-    ctx.font = font(13, 700); ctx.fillStyle = `rgba(214,200,255,${0.8 * a})`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(this.touch ? 'タップで えらぶ' : '1 / 2 / 3 キー か クリックで えらぶ', W / 2, y0 + total + 24);
+    // いちばん下：ねがえり（右）と ヒント（左）
+    this.drawRerollButton(ctx, W - 14 - 160 * Math.min(1, k), bottomY, 160 * Math.min(1, k), btnH);
+    ctx.font = font(13, 700); ctx.fillStyle = `rgba(214,200,255,${0.8 * a})`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(this.touch ? 'カードを タップで えらぶ' : '1 / 2 / 3 キー か クリック（R：ねがえり）', 16, bottomY + btnH / 2, W - 200 * Math.min(1, k));
   }
 
-  drawCard(ctx, u, i, x, y, w, h, k, hover, horiz = false) {
+  /** ねがえり（レベルアップの引き直し）ボタン。のこり回数と、跳ねるひつじ */
+  drawRerollButton(ctx, x, y, w, h) {
+    const g = this.game, n = g.rerolls ?? 0, can = n > 0;
+    const r = { x, y, w, h };
+    this.lvRerollR = can ? r : null;
+    const hov = can && !this.touch && hit(r, input.mouse.x, input.mouse.y);
+    ctx.save();
+    ctx.globalAlpha = can ? 1 : 0.45;
+    ctx.fillStyle = hov ? 'rgba(70,56,140,0.95)' : 'rgba(28,22,64,0.85)'; rr(ctx, x, y, w, h, h / 2); ctx.fill();
+    ctx.strokeStyle = can ? 'rgba(255,246,216,0.8)' : 'rgba(214,200,255,0.4)'; ctx.lineWidth = 2; ctx.stroke();
+    const R0 = h * 0.3;
+    const hop = this.reroll?.where === 'levelup' ? Math.sin(clamp(this.reroll.t / 0.5, 0, 1) * Math.PI) * h * 0.6 : 0;
+    drawUpgradeIcon(ctx, { icon: 'sheep', color: '#fbf7ff', rarity: 'common' }, x + h * 0.55, y + h / 2 - hop, R0, this.t);
+    ctx.fillStyle = '#f4eeff'; ctx.font = font(15, 900); ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('ねがえり', x + h * 0.55 + R0 + 10, y + h / 2 - 7);
+    ctx.font = font(11.5, 800); ctx.fillStyle = can ? '#ffe9a8' : '#a99cc8';
+    ctx.fillText(can ? `のこり ${n}` : 'もうない', x + h * 0.55 + R0 + 10, y + h / 2 + 11);
+    ctx.restore();
+  }
+
+  drawCard(ctx, u, i, x, y, w, h, k, hover, horiz = false, pinned = false) {
     const g = this.game;
     const evo = u.rarity === 'evolution';
     const rar = RARITY[u.rarity] || RARITY.common;
@@ -952,6 +992,13 @@ export class UI {
     rr(ctx, x + w - lw - 14, y + 14, lw, 20, 10); ctx.fill();
     ctx.fillStyle = '#fff'; ctx.fillText(label, x + w - lw / 2 - 14, y + 24.5);
 
+    // ピン：しんかへの道（引き直しても残る）
+    if (pinned && !evo) {
+      ctx.font = font(11, 900);
+      const pl = '📌 しんかへの道', pw = ctx.measureText(pl).width + 16;
+      ctx.fillStyle = '#e27aa5'; rr(ctx, x + w - lw - 14 - pw - 6, y + 14, pw, 20, 10); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText(pl, x + w - lw - 14 - pw / 2 - 6, y + 24.5);
+    }
     if (horiz) { this.drawCardBodyHoriz(ctx, u, x, y, w, h, hover, evo, lv); ctx.restore(); return; }
     // アイコン
     const iy = y + 74;
@@ -992,8 +1039,23 @@ export class UI {
       const names = Object.keys(u.requires).map((id) => getUpgrade(id)?.name || id).join(' ＋ ');
       ctx.font = font(11, 700); ctx.fillStyle = '#b08840'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
       ctx.fillText(names, x + w / 2, y + h - 16);
+    } else {
+      const rc = this.recipeLine(u);
+      if (rc) {
+        ctx.font = font(10.5, 800); ctx.fillStyle = rc.ok ? '#b07a20' : '#7d6bb0'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        wrapText(ctx, rc.text, w - 24).slice(0, 2).forEach((ln, j, arr) => ctx.fillText(ln, x + w / 2, y + h - 12 - (arr.length - 1 - j) * 14));
+      }
     }
     ctx.restore();
+  }
+
+  /** レベルアップのカードの「しんか」の一行（わざ → 相方のおまもり。持っていれば ✓） */
+  recipeLine(u) {
+    const e = u.kind === 'weapon' && u.rarity !== 'evolution' ? EVO_OF[u.id] : null;
+    if (!e) return null;
+    const has = (this.game.permLevels?.[e.partner] || 0) > 0;
+    const pn = getUpgrade(e.partner)?.name;
+    return { ok: has, text: has ? `★ おまもり『${pn}』あり：Lv${u.maxLevel} で『${e.name}』に しんか！` : `しんか：Lv${u.maxLevel} ＋ おまもり『${pn}』→『${e.name}』` };
   }
 
   drawCardBodyHoriz(ctx, u, x, y, w, h, hover, evo, lv) {
@@ -1005,9 +1067,9 @@ export class UI {
     let ns = 20;
     ctx.font = font(ns, 900);
     while (ctx.measureText(u.name).width > tw - 70 && ns > 13) ctx.font = font(--ns, 900);
-    ctx.fillText(u.name, tx, y + 50);
+    ctx.fillText(u.name, tx, y + (h < 170 ? 44 : 50));
     ctx.font = font(12.5, 800);
-    let ly = y + 76;
+    let ly = y + (h < 170 ? 66 : 76);
     if (evo) { ctx.fillStyle = '#c08a2a'; ctx.fillText('ゆめが ひとつに とけあう…', tx, ly); }
     else if (u.rarity === 'fallback') { ctx.fillStyle = '#c07a9a'; ctx.fillText('おまけ', tx, ly); }
     else {
@@ -1023,12 +1085,19 @@ export class UI {
         }
       }
     }
-    ctx.font = font(14, 700); ctx.fillStyle = evo ? '#7a5418' : '#5a4a88'; ctx.textBaseline = 'top';
+    const compact = h < 170;
+    ctx.font = font(compact ? 13 : 14, 700); ctx.fillStyle = evo ? '#7a5418' : '#5a4a88'; ctx.textBaseline = 'top';
     const text = typeof u.desc === 'function' ? u.desc(lv) : String(u.desc ?? '');
     const lines = wrapText(ctx, text, tw);
-    const lh = 21, dy = y + 96;
-    const maxLines = Math.max(1, Math.floor((h - (dy - y) - (evo ? 30 : 12)) / lh));
+    const recipe = this.recipeLine(u);
+    const lh = compact ? 18 : 21, dy = y + (compact ? 86 : 96);
+    const maxLines = Math.max(1, Math.floor((h - (dy - y) - (evo || recipe ? 28 : 12)) / lh));
     lines.slice(0, maxLines).forEach((ln, j) => ctx.fillText(ln, tx, dy + j * lh));
+    if (recipe && !evo) {
+      ctx.font = font(11.5, 800); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = recipe.ok ? '#b07a20' : '#7d6bb0';
+      ctx.fillText(recipe.text, x + 18, y + h - 12, w - 36);
+    }
     if (evo && u.requires) {
       const names = Object.keys(u.requires).map((id) => getUpgrade(id)?.name || id).join(' ＋ ');
       ctx.font = font(11, 700); ctx.fillStyle = '#b08840'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
@@ -1036,82 +1105,98 @@ export class UI {
     }
   }
 
-  // ---- ポーズ（ビルドと進化のレシピも見られる） ---------------------------------------------
+  // ---- ポーズ（下からのシート：この戦闘の わざ・おまもり・設定・つづける） ---------------------------------
   drawPause(ctx) {
-    const W = this.W, H = this.H, g = this.game;
+    const W = this.W, H = this.H, g = this.game, k = this.dpk;
     ctx.save();
+    ctx.fillStyle = 'rgba(16,12,40,0.8)'; ctx.fillRect(0, 0, W, H);
     const port = this.portrait;
-    ctx.fillStyle = `rgba(16,12,40,${port ? 0.84 : 0.74})`; ctx.fillRect(0, 0, W, H);
-    if (!port) {
-      const ph = H * 0.62;
-      ctx.globalAlpha = 0.85;
-      try { drawNemuPortrait(ctx, W * 0.88, H + ph * 0.02, ph, 'sleepy', this.t); } catch { /* noop */ }
-      ctx.globalAlpha = 1;
-    }
-    const w = port ? W - 24 : Math.min(680, W * 0.66);
-    const cx = port ? W / 2 : Math.max(w / 2 + 16, W * 0.4);
-    const ty = port ? 60 : 44;
+    this.pauseHits = [];
+    const RU = this.runUI;
+    RU.hits = [];
+    // 上：見出し（読むだけ）
+    const ty = (port ? this.safeT : 0) + 50;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = font(40, 900);
-    this.logoText(ctx, 'ひとやすみ…', cx, ty, 40);
+    ctx.font = font(36, 900);
+    this.logoText(ctx, 'ひとやすみ…', W / 2, ty, 36);
     for (let i = 0; i < 3; i++) {
-      const k = (this.t * 0.5 + i / 3) % 1;
-      ctx.globalAlpha = Math.sin(k * Math.PI);
+      const kk = (this.t * 0.5 + i / 3) % 1;
+      ctx.globalAlpha = Math.sin(kk * Math.PI);
       ctx.font = font(18 + i * 6, 800); ctx.fillStyle = '#cbb8f0';
-      ctx.fillText('z', cx + 140 + i * 16, ty - 20 - k * 40 - i * 10);
+      ctx.fillText('z', W / 2 + 130 + i * 16, ty - 20 - kk * 40 - i * 10);
     }
     ctx.globalAlpha = 1;
-    let y = ty + 34;
-    const run = g.run;
-    if (run) {
-      const RU = this.runUI;
-      RU.hits = [];
-      const ph = RU.drawBuildPanel(ctx, cx - w / 2, y, w, { extraH: 44 });
-      // この戦闘だけの強化（レベルアップ）
-      const temp = Object.entries(g.upgradeLevels || {}).map(([id, lv]) => [getUpgrade(id), lv - (g.permLevels?.[id] || 0)])
-        .filter(([u, n]) => u && n > 0 && u.rarity !== 'evolution');
-      ctx.save();
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      const ry = y + ph - 30;
-      ctx.font = font(12.5, 900); ctx.fillStyle = '#e8dcff';
-      ctx.fillText('この戦闘だけ：', cx - w / 2 + 20, ry);
-      let xx = cx - w / 2 + 112;
-      if (!temp.length) { ctx.font = font(12, 700); ctx.fillStyle = 'rgba(214,200,255,0.7)'; ctx.fillText('（レベルアップで増えるよ）', xx, ry); }
-      for (const [u, n] of temp) {
-        if (xx > cx + w / 2 - 40) break;
-        drawUpgradeIcon(ctx, u, xx + 11, ry, 11, this.t);
-        ctx.font = font(10.5, 900); ctx.fillStyle = '#fff6d8'; ctx.fillText(`+${n}`, xx + 24, ry + 7);
-        xx += 46;
-      }
-      ctx.restore();
-      y += ph + 16;
-    } else {
-      this.drawResults(ctx, cx, y, Math.min(480, w), 1, false);
-      y += 180;
+    // この戦闘の わざ（レベルアップで育てたもの）
+    const sw = Math.min(W - 24, 640), sx = (W - sw) / 2;
+    let y = ty + 36;
+    const weapons = this.buildList().filter((o) => o.u.kind === 'weapon');
+    ctx.save();
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.font = font(13, 900); ctx.fillStyle = '#ffd9e6';
+    ctx.fillText('この戦闘の わざ', sx + 6, y);
+    let xx = sx + 6;
+    y += 30;
+    if (!weapons.length) { ctx.font = font(12.5, 700); ctx.fillStyle = 'rgba(214,200,255,0.75)'; ctx.fillText('（レベルアップで わざが ふえるよ。戦闘が おわると 0 に もどる）', xx, y, sw - 12); }
+    for (const { u, lv } of weapons) {
+      if (xx > sx + sw - 50) break;
+      drawUpgradeIcon(ctx, u, xx + 18, y, 16, this.t);
+      ctx.font = font(10.5, 900); ctx.fillStyle = u.rarity === 'evolution' ? C.gold : '#fff6d8';
+      ctx.fillText(u.rarity === 'evolution' ? '★' : `Lv${lv}`, xx + 30, y + 13);
+      xx += 56;
     }
-    // ボタン
-    ctx.font = font(17, 800);
-    const lr = 'つづける', lt = 'タイトルへ（あとで つづきから）';
-    const bw1 = ctx.measureText(lr).width + 70;
-    ctx.font = font(13.5, 800);
-    const bw2 = ctx.measureText(lt).width + 36;
-    const by = Math.min(H - 56, y);
-    const tch = this.touch || port;
-    const total = bw1 + 14 + bw2;
-    this.pauseBtns.resume = { x: cx - total / 2, y: by, w: bw1, h: 46 };
-    this.pauseBtns.title = run ? { x: cx - total / 2 + bw1 + 14, y: by + 4, w: bw2, h: 38 } : null;
+    ctx.restore();
+    y += 30;
+    // おまもり と しんかのレシピ
+    const bpH = RU.drawBuildPanel(ctx, sx, y, sw);
+    y += bpH + 12;
+    // 下：設定とボタン（親指のとどくところ）
+    const bh = Math.max(44, 48 * k), bhMain = Math.max(50, 56 * k);
+    const bottom = H - this.safeB - 10 * k;
+    const sheetH = bh * 2 + 24 + 44 + bhMain + bh + 46;
+    const sy = Math.max(y, bottom - sheetH);
+    ctx.save();
+    ctx.fillStyle = 'rgba(28,22,64,0.96)'; rr(ctx, sx - 4, sy - 10, sw + 8, H - sy + 20, 24); ctx.fill();
+    ctx.strokeStyle = 'rgba(214,200,255,0.4)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.restore();
+    const S = g.settings || {};
+    const seg = (label, y0, opts, cur, set) => {
+      ctx.save();
+      ctx.font = font(13, 900); ctx.fillStyle = '#e8dcff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText(label, sx + 12, y0 + 9);   // 見出しは上の行（ボタンと重ならない）
+      ctx.restore();
+      const lx = sx + 4, lw = sw - 8, w1 = lw / opts.length;
+      opts.forEach(([val, name], i) => {
+        const r = { x: lx + i * w1 + 3, y: y0 + 22, w: w1 - 6, h: bh };
+        this.drawPill(ctx, r, name, { noIcon: true, size: 13.5, light: cur === val, focus: !this.touch && hit(r, input.mouse.x, input.mouse.y) });
+        this.pauseHits.push({ r, fn: () => { set(val); g.audio.play('select'); } });
+      });
+    };
+    let yy = sy;
+    seg('持つ手', yy, [['right', 'みぎ手'], ['left', 'ひだり手']], S.hand || 'right', (v) => g.setSetting('hand', v));
+    yy += bh + 32;
+    seg('流れ星の タイミング', yy, [['normal', 'ふつう'], ['easy', 'ゆるめ'], ['auto', 'いつも成功']], S.timing || 'normal', (v) => g.setSetting('timing', v));
+    yy += bh + 36;
+    const rr0 = { x: sx + 10, y: yy, w: sw - 20, h: bhMain };
+    this.pauseBtns.resume = rr0;
     const pulse = 0.5 + 0.5 * Math.sin(this.t * 3);
     ctx.save();
-    ctx.shadowColor = 'rgba(203,184,240,0.8)'; ctx.shadowBlur = 8 + pulse * 12;
-    ctx.fillStyle = '#f4eeff'; rr(ctx, this.pauseBtns.resume.x, by, bw1, 46, 23); ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.fillStyle = C.ink; ctx.font = font(17, 800); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(lr, this.pauseBtns.resume.x + bw1 / 2, by + 24);
+    ctx.shadowColor = 'rgba(255,233,168,0.8)'; ctx.shadowBlur = 8 + pulse * 10;
+    ctx.fillStyle = '#fff6e0'; rr(ctx, rr0.x, rr0.y, rr0.w, rr0.h, rr0.h / 2); ctx.fill();
+    ctx.shadowBlur = 0; ctx.strokeStyle = C.gold; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = C.ink; ctx.font = font(18, 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('つづける', rr0.x + rr0.w / 2, rr0.y + rr0.h / 2 + 1);
     ctx.restore();
-    if (this.pauseBtns.title) this.drawPill(ctx, this.pauseBtns.title, lt, { noIcon: true, size: 13.5, focus: !tch && hit(this.pauseBtns.title, input.mouse.x, input.mouse.y) });
-    if (!tch) {
+    yy += bhMain + 8;
+    if (g.run) {
+      const lt = this.confirmTitle > 0 ? 'ほんとうに タイトルへ？（もう一度）' : 'タイトルへ（あとで つづきから）';
+      ctx.font = font(13, 800);
+      const w2 = Math.max(220, ctx.measureText(lt).width + 36);
+      this.pauseBtns.title = { x: W / 2 - w2 / 2, y: yy, w: w2, h: bh };
+      this.drawPill(ctx, this.pauseBtns.title, lt, { noIcon: true, size: 13, dim: this.confirmTitle <= 0 });
+    } else this.pauseBtns.title = null;
+    if (!this.touch) {
       ctx.font = font(12, 700); ctx.fillStyle = 'rgba(214,200,255,0.7)'; ctx.textAlign = 'center';
-      ctx.fillText('P / Esc / Enter：つづける', cx, Math.min(H - 10, by + 64));
+      ctx.fillText('P / Esc / Enter：つづける', W / 2, Math.min(H - 8, yy + bh + 14));
     }
     this.runUI.drawSlotTooltip(ctx);
     ctx.restore();
@@ -1120,14 +1205,20 @@ export class UI {
   /** ポーズの入力。'resume' | 'title' | null */
   pauseAction(inp) {
     const m = inp.mouse, B = this.pauseBtns;
+    if (this.confirmTitle > 0) this.confirmTitle -= 1 / 60;
     if (inp.wasPressed('KeyP', 'Escape', 'Enter')) return 'resume';
     if (m.clicked) {
-      if (B.title && hit(B.title, m.x, m.y, 6)) return 'title';
+      if (B.resume && hit(B.resume, m.x, m.y, 6)) return 'resume';
+      if (B.title && hit(B.title, m.x, m.y, 6)) {
+        if (this.confirmTitle > 0) return 'title';
+        this.confirmTitle = 2.5; return null;
+      }
+      const ph = (this.pauseHits || []).find((x) => hit(x.r, m.x, m.y, 4));
+      if (ph) { ph.fn(); return null; }
       // 枠の上は説明を見るだけ（つづけない）
       const h = [...this.runUI.hits].reverse().find((x) => hit(x.r, m.x, m.y, 4));
       if (h) { h.fn(); return null; }
       this.runUI.infoSlot = null;
-      return 'resume';
     }
     return null;
   }

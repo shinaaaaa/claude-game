@@ -2,6 +2,7 @@
 import { updatePlayerWeapons, performDash, predictDash, dashReach, onPlayerHurt, sfx } from './weapons.js';
 import { sayLine } from './characters.js';
 import { TAU, clamp } from './util.js';
+import { dashRadii, lightYK } from './view.js';
 
 /** 初期ステータス。upgrades.js はここに加算/乗算する。 */
 export const BASE_STATS = {
@@ -35,13 +36,15 @@ export const BASE_STATS = {
   // 単体火力（強敵・ボス向け）
   lance: 0,              // つらぬく一撃：突進の終わりに、いちばん大きな悪夢へ星の槍（0=無効）
   lanceCount: 1,         // 槍の本数
-  charge: 0,             // ためぎゅっ：止まっている間に溜め、次の突進が強くなる（0=無効）
-  chargeRate: 0,         // 溜まる速さの加算（1 = 2倍）
-  chargeCrit: 0,         // 溜めきった突進は会心
-  bigDamage: 0,          // 強敵・ボスへのダメージ加算率
+  stack: 0,              // かさねぎゅっ：強敵・ボスを通り抜けるたび「かさね」+1（0=無効）
+  stackEvo: 0,           // まどろみの一閃（かさね 6、満タンの一撃は会心）
+  bigDamage: 0,
+  dashRangeY: 0,         // ながいゆめ：突進の縦の伸び（割合）
+  specialRate: 0,        // ねがいの鈴：必殺技のゲージのたまる速さ（割合）
+  specialStars: 0,       // ほしのつらなり：必殺技の流れ星の追加数
+  sheepCap: 0,           // ひつじ数え：ひつじ（報酬の引き直し券）の上限 +          // 強敵・ボスへのダメージ加算率
   dmgTakenMul: 1,        // 受けるダメージ倍率（呪い「もろい夢」など）
 };
-export const CHARGE_TIME = 0.9; // ためぎゅっが溜まりきる実時間（秒）
 
 export class Player {
   constructor(x, y) {
@@ -65,16 +68,19 @@ export class Player {
     this.moving = false;
     this.w = null; // weapons.js の内部状態
     this.swipeCue = null;      // タッチのスワイプ突進の確認表示（drawPlayerOverlay）
-    this.chargeLevel = 0;      // ためぎゅっの溜め 0..1（止まっている間だけ、実時間で溜まる）
+    this.lightYK = 1;          // 星明かりの縦の倍率（縦長の画面で 1.3、game が毎フレーム入れる）
   }
 
   get lightRadius() {
     return Math.max(70, 70 + Math.max(0, this.light) * 2.3) * (this.stats.lightRadiusMul || 1);
   }
+  /** 星明かりの縦の半径（縦長の画面では楕円） */
+  get lightRadiusY() { return this.lightRadius * (this.lightYK || 1); }
 
   update(dt, game) {
     const s = this.stats, inp = game.input;
     const wdt = dt * (game.timeScale ?? 1);
+    this.lightYK = lightYK(game);
 
     // チャージ（世界時間で回復）
     const maxC = Math.max(1, Math.round(s.maxDashCharges));
@@ -105,10 +111,10 @@ export class Player {
     // タッチ：はじいた方向へ、いつも最大きょり（predictDash が届く範囲に丸める）
     if (inp.swipes?.length) {
       for (const sw of inp.swipes) {
-        const far = dashReach(this) * 4;
+        const far = dashReach(this, game) * 4;
         const tx = this.x + sw.dx * far, ty = this.y + sw.dy * far;
         const buffered = this.dashing;
-        const started = performDash(this, game, tx, ty);
+        const started = performDash(this, game, tx, ty, { assist: true });
         // 確認の演出：指のなぞった筋（画面座標）と着地点（ワールド座標）を少しだけ。
         // 突進中の予約は着地点がまだ決まらないので筋だけ
         const land = started ? { x: this.dash.ex, y: this.dash.ey } : null;
@@ -128,14 +134,6 @@ export class Player {
       else if (mag === 0) this.facing = Math.cos(this.aimAngle) >= 0 ? 1 : -1;
     }
     this.activity = this.dashing ? 1 : clamp(mag, 0, 1);
-    // ためぎゅっ：止まっている（時間が止まっている）あいだ、まくらを溜める。動くと少しずつほどける
-    if (s.charge > 0 && !this.dashing) {
-      if (mag === 0) {
-        const before = this.chargeLevel;
-        this.chargeLevel = Math.min(1, this.chargeLevel + dt * (1 + (s.chargeRate || 0)) / CHARGE_TIME);
-        if (before < 1 && this.chargeLevel >= 1) { sfx(game, 'dashReady', 0.2); game.fx.addLight?.(this.x, this.y, 90, 0.3, '#ffd9e6'); }
-      } else this.chargeLevel = Math.max(0, this.chargeLevel - dt * 0.6);
-    }
 
     // タイマー
     this.invuln = Math.max(0, this.invuln - dt);
@@ -217,23 +215,8 @@ export function drawPlayerOverlay(ctx, game) {
   ctx.lineCap = 'round';
   drawReach(ctx, p, game, touch);
   drawChargePips(ctx, p, game, touch);
-  if (p.chargeLevel > 0.02) drawHoldCharge(ctx, p, game);
   if (p.swipeCue) drawSwipeCue(ctx, p, game);
   ctx.restore();
-}
-
-/** ためぎゅっ：足元を囲む淡い桃色の輪が、溜まるほど閉じていく。溜めきると脈打つ */
-function drawHoldCharge(ctx, p, game) {
-  const k = p.chargeLevel, full = k >= 1, t = game.realTime || 0;
-  const R = 30 + (full ? Math.sin(t * 10) * 2 : 0);
-  ctx.lineWidth = full ? 3.5 : 2.5;
-  ctx.strokeStyle = `rgba(${PINK},${full ? 0.95 : 0.55 + 0.3 * k})`;
-  ctx.beginPath(); ctx.arc(p.x, p.y, R, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke();
-  if (full) {
-    ctx.strokeStyle = `rgba(${GOLD},${0.35 + 0.25 * Math.sin(t * 10)})`;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(p.x, p.y, R + 6, 0, TAU); ctx.stroke();
-  }
 }
 
 const SWIPE_CUE = 0.38;   // スワイプの確認表示の長さ（実時間秒）
@@ -279,7 +262,7 @@ function drawReach(ctx, p, game, touch) {
   if (p.dashing) return;
   const t = game.realTime || 0;
   const still = 1 - clamp(game.timeScale ?? 1, 0, 1);   // 止まっているほど少し濃く
-  const range = dashReach(p);
+  const { rx, ry } = dashRadii(p, game);
   const ok = p.dashCharges >= 1;
   const fail = p.dashFail > 0 ? p.dashFail / 0.45 : 0;
 
@@ -294,7 +277,7 @@ function drawReach(ctx, p, game, touch) {
   ctx.lineWidth = touch ? 2 : 1.5;
   ctx.setLineDash([3, 9]);
   ctx.lineDashOffset = -t * 6;
-  ctx.beginPath(); ctx.arc(p.x, p.y, range, 0, TAU); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(p.x, p.y, rx, ry, 0, 0, TAU); ctx.stroke();
   ctx.setLineDash([]);
   if (!pr) return;
 
@@ -304,7 +287,7 @@ function drawReach(ctx, p, game, touch) {
   // 狙った方向の円の縁を明るく（ここまで届く）
   ctx.strokeStyle = `rgba(${col},${(0.3 + still * 0.2) * k})`;
   ctx.lineWidth = touch ? 3 : 2.5;
-  ctx.beginPath(); ctx.arc(p.x, p.y, range, ang - 0.22, ang + 0.22); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(p.x, p.y, rx, ry, 0, Math.atan2(pr.ny / ry, pr.nx / rx) - 0.22, Math.atan2(pr.ny / ry, pr.nx / rx) + 0.22); ctx.stroke();
 
   // 突進の帯（当たり幅）と中心の点線
   const ex = pr.ex, ey = pr.ey, bx = p.x + pr.nx * pr.base, by = p.y + pr.ny * pr.base;

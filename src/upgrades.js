@@ -1,8 +1,9 @@
 // 強化（星のかけらで育つ、ネムのゆめの力）
 // UPGRADES: {id, name, desc(level), maxLevel, color, rarity, kind, icon, apply(player, game, level)}
-//   kind: 'weapon'（わざ）| 'passive'（おまもり）。一夜のビルドは各 6 枠（src/run.js）。
+//   kind: 'weapon'（わざ：戦闘中のレベルアップだけ、戦闘ごとに 0 から）| 'passive'（おまもり：報酬・お店・休憩・イベント、一夜のあいだ残る）。
+//   枠の数は SLOTS（わざ 6・おまもり 6）。
 //   進化（rarity 'evolution'）は {base, partner} を持ち、requires = {base: 最大, partner: 1} を自動で作る
-//   （「わざ A を最大 ＋ おまもり B を所持」）。進化は戦闘中のレベルアップには出ず、永続ビルドの報酬・休憩でのみ。
+//   （「わざ A を最大 ＋ おまもり B を所持」）。条件がそろうと、戦闘中の次のレベルアップの先頭に出る。
 //   desc(level) の level は「現在のレベル」（未取得なら 0）。現在 → 次レベルの効果を返す。
 //   apply(player, game, level) の level は「適用後のレベル」。
 // rarity: 'common'（ふつう）| 'rare'（きらきら・連鎖の核）| 'evolution'（しんか）| 'fallback'
@@ -14,7 +15,7 @@ const DEF = {
   shardsOnHit: 0, shardsOnKill: 0, shardDamage: 12, shardPierce: 0, shardHoming: 0,
   explodeOnKill: 0, healOnKill: 0, healOnExplode: 0, orbitals: 0, afterimage: 0, chainLightning: 0, comboDamage: 0,
   landRadius: 84, landDamage: 0.5, landKnockback: 420,
-  lance: 0, lanceCount: 1, charge: 0, chargeRate: 0, chargeCrit: 0, bigDamage: 0,
+  lance: 0, lanceCount: 1, stack: 0, stackEvo: 0, bigDamage: 0, dashRangeY: 0, specialRate: 0, specialStars: 0, sheepCap: 0,
 };
 
 const st = (p) => (p.stats ??= {});
@@ -31,8 +32,8 @@ const syncDash = (p, gain = 1) => {
   p.maxDashCharges = st(p).maxDashCharges;
   p.dashCharges = Math.min(p.maxDashCharges, (p.dashCharges ?? 0) + gain);
 };
-export const LANCE_BASE = 0.9, LANCE_STEP = 0.55;     // 星の槍：突進ダメージ ×(BASE + STEP×Lv)
-export const CHARGE_BASE = 0.5, CHARGE_STEP = 0.4;   // ためぎゅっ：溜めきった突進 +(BASE + STEP×Lv)
+export const LANCE_BASE = 0.9, LANCE_STEP = 0.45;     // 星の槍：突進ダメージ ×(BASE + STEP×Lv)
+export const STACK_BASE = 0.04, STACK_STEP = 0.04;   // かさねぎゅっ：1 かさねにつき +(BASE + STEP×Lv)
 const pct = (v) => `${Math.round(v * 100)}%`;
 /** 「+10% → +20%」形式。lv=0 のときは次の値だけ */
 const step = (lv, f) => (lv <= 0 ? f(1) : `${f(lv)} → ${f(lv + 1)}`);
@@ -53,8 +54,8 @@ export const UPGRADES = [
   },
   {
     id: 'hug', kind: 'passive', name: 'ぎゅっとちから', rarity: 'common', maxLevel: 5, color: '#f5b5c8', icon: 'heart',
-    desc: (lv) => `まくらを思いきり抱きしめる。突進ダメージ ${step(lv, (l) => '+' + pct(l * 0.25))}`,
-    apply: (p) => addPct(p, 'dashDamage', 0.25),
+    desc: (lv) => `まくらを思いきり抱きしめる。突進ダメージ ${step(lv, (l) => '+' + pct(l * 0.2))}`,
+    apply: (p) => addPct(p, 'dashDamage', 0.2),
   },
   {
     id: 'bigpillow', kind: 'passive', name: 'おおきなまくら', rarity: 'common', maxLevel: 4, color: '#cbb8f0', icon: 'pillow',
@@ -63,13 +64,14 @@ export const UPGRADES = [
   },
   {
     id: 'longdream', kind: 'passive', name: 'ながいゆめ', rarity: 'common', maxLevel: 4, color: '#bfe3ff', icon: 'comet',
-    desc: (lv) => `ゆめの中ならどこまでも。突進のきょり ${step(lv, (l) => '+' + pct(l * 0.18))}`,
-    apply: (p) => addPct(p, 'dashRange', 0.18),
+    desc: (lv) => `ゆめの中ならどこまでも。突進が上下へ のびる ${step(lv, (l) => '+' + pct(l * 0.12))}（横へは のびない）`,
+    apply: (p) => add(p, 'dashRangeY', 0.12),
   },
   {
     id: 'sheep', kind: 'passive', name: 'ひつじ数え', rarity: 'common', maxLevel: 5, color: '#fbf7ff', icon: 'sheep',
-    desc: (lv) => `ひつじが1ぴき、2ひき… 突進のたまる時間 ${step(lv, (l) => '-' + pct(l * 0.12))}`,
+    desc: (lv) => `ひつじが1ぴき、2ひき… ひつじを持てる数 +1。突進のたまる時間 ${step(lv, (l) => '-' + pct(l * 0.12))}`,
     apply: (p) => {
+      st(p).sheepCap = 1;
       p._upBase ??= {};
       const base = (p._upBase.dashChargeTime ??= get(p, 'dashChargeTime'));
       st(p).dashChargeTime = Math.max(base * 0.25, get(p, 'dashChargeTime') - base * 0.12);
@@ -87,18 +89,13 @@ export const UPGRADES = [
   },
   {
     id: 'lullaby', kind: 'passive', name: 'こもりうた', rarity: 'common', maxLevel: 5, color: '#cfe8ff', icon: 'note',
-    desc: (lv) => `だれかの子守唄がきこえる。星明かり 毎秒 ${step(lv, (l) => '+' + (l * 0.6).toFixed(1))} 回復`,
-    apply: (p) => add(p, 'regen', 0.6),
-  },
-  {
-    id: 'net', kind: 'passive', name: '星あつめの網', rarity: 'common', maxLevel: 4, color: '#bfe3ff', icon: 'net',
-    desc: (lv) => `星のかけらを引きよせる範囲 ${step(lv, (l) => '+' + pct(l * 0.5))}`,
-    apply: (p) => addPct(p, 'magnet', 0.5),
+    desc: (lv) => `だれかの子守唄がきこえる。星明かり 毎秒 ${step(lv, (l) => '+' + (l * 0.4).toFixed(1))} 回復`,
+    apply: (p) => add(p, 'regen', 0.4),
   },
   {
     id: 'lantern', kind: 'passive', name: 'ほしぞらランタン', rarity: 'common', maxLevel: 4, color: '#ffe9a8', icon: 'lantern',
-    desc: (lv) => `星明かりの照らす範囲 ${step(lv, (l) => '+' + pct(l * 0.12))}`,
-    apply: (p) => addPct(p, 'lightRadiusMul', 0.12),
+    desc: (lv) => `遠くの悪夢まで見える。照らす範囲 ${step(lv, (l) => '+' + pct(l * 0.12))}、星のかけらを引きよせる範囲 ${step(lv, (l) => '+' + pct(l * 0.3))}`,
+    apply: (p) => { addPct(p, 'lightRadiusMul', 0.12); addPct(p, 'magnet', 0.3); },
   },
   {
     id: 'wish', kind: 'passive', name: 'ながれぼしのおねがい', rarity: 'common', maxLevel: 5, color: '#fff6d8', icon: 'sparkle',
@@ -144,22 +141,22 @@ export const UPGRADES = [
   },
   {
     id: 'milk', kind: 'passive', name: 'あまいホットミルク', rarity: 'rare', maxLevel: 5, color: '#fff1e0', icon: 'milk',
-    desc: (lv) => `悪夢をたおすたび 星明かり ${step(lv, (l) => '+' + (l * 0.4).toFixed(1))}`,
-    apply: (p) => add(p, 'healOnKill', 0.4),
+    desc: (lv) => `悪夢をたおすたび 星明かり ${step(lv, (l) => '+' + (l * 0.25).toFixed(2))}`,
+    apply: (p) => add(p, 'healOnKill', 0.25),
   },
   {
     id: 'warmth', kind: 'passive', name: '星屑のぬくもり', rarity: 'rare', maxLevel: 4, color: '#ffd9b0', icon: 'warm',
-    desc: (lv) => `星屑の爆発が星明かりを分けてくれる。爆発ごと ${step(lv, (l) => '+' + (l * 0.5).toFixed(1))}`,
-    apply: (p) => add(p, 'healOnExplode', 0.5),
+    desc: (lv) => `星屑の爆発が星明かりを分けてくれる。爆発ごと ${step(lv, (l) => '+' + (l * 0.3).toFixed(1))}`,
+    apply: (p) => add(p, 'healOnExplode', 0.3),
   },
   {
     id: 'mofu', kind: 'weapon', name: 'モフのおともだち', rarity: 'rare', maxLevel: 4, color: '#fbf7ff', icon: 'mofu',
-    desc: (lv) => `うさぎのモフがネムのまわりをくるくる守る ${step(lv, (l) => l + 'ひき')}`,
+    desc: (lv) => `うさぎのモフがネムのまわりを大きくまわって守る ${step(lv, (l) => l + 'ひき')}（ぶつかると 突進の 60%）`,
     apply: (p) => add(p, 'orbitals', 1),
   },
   {
     id: 'trail', kind: 'weapon', name: 'ねがえりの残光', rarity: 'rare', maxLevel: 4, color: '#cbb8f0', icon: 'trail',
-    desc: (lv) => `突進の軌跡が星の帯になって残る。残光 ${step(lv, (l) => 'Lv' + l)}`,
+    desc: (lv) => `突進の軌跡が太い星の帯になって残り、ふれた悪夢を払う。帯のダメージ ${step(lv, (l) => '突進の ' + pct(l * 0.3))}／0.25秒`,
     apply: (p) => add(p, 'afterimage', 1),
   },
   {
@@ -169,8 +166,8 @@ export const UPGRADES = [
   },
   {
     id: 'cozy', kind: 'passive', name: 'ゆめごこち', rarity: 'rare', maxLevel: 5, color: '#f5b5c8', icon: 'combo',
-    desc: (lv) => `コンボがつづくほど強くなる。10コンボごとダメージ ${step(lv, (l) => '+' + l * 5 + '%')}（100コンボまで）`,
-    apply: (p) => add(p, 'comboDamage', 0.05),
+    desc: (lv) => `コンボがつづくほど強くなる。10コンボごとダメージ ${step(lv, (l) => '+' + l * 4 + '%')}（50コンボまで）`,
+    apply: (p) => add(p, 'comboDamage', 0.04),
   },
   {
     id: 'thud', kind: 'weapon', name: 'まくらドスン', rarity: 'rare', maxLevel: 4, color: '#ffd9e6', icon: 'burst',
@@ -179,8 +176,8 @@ export const UPGRADES = [
   },
   {
     id: 'yumeutsutsu', kind: 'passive', name: 'ゆめうつつ', rarity: 'rare', maxLevel: 4, color: '#e8d4ff', icon: 'eye',
-    desc: (lv) => `一瞬だけぱちっと目がさめる。会心ダメージ ${step(lv, (l) => '+' + pct(l * 0.5))}`,
-    apply: (p) => add(p, 'critMult', 0.5),
+    desc: (lv) => `一瞬だけぱちっと目がさめる。会心の確率 ${step(lv, (l) => '+' + pct(l * 0.03))}、会心ダメージ ${step(lv, (l) => '+' + pct(l * 0.4))}`,
+    apply: (p) => { add(p, 'critChance', 0.03); add(p, 'critMult', 0.4); },
   },
 
   // ---------------- 単体火力（強敵・ボス向け） ----------------
@@ -190,9 +187,20 @@ export const UPGRADES = [
     apply: (p) => add(p, 'lance', 1),
   },
   {
-    id: 'charge', kind: 'weapon', name: 'ためぎゅっ', rarity: 'rare', maxLevel: 4, color: '#ffe0f0', icon: 'heart',
-    desc: (lv) => `止まっているあいだ まくらをぎゅっと溜める。溜めきった突進のダメージ ${step(lv, (l) => '+' + pct(CHARGE_BASE + CHARGE_STEP * l))}`,
-    apply: (p) => add(p, 'charge', 1),
+    id: 'stack', kind: 'weapon', name: 'かさねぎゅっ', rarity: 'rare', maxLevel: 4, color: '#ffe0f0', icon: 'heart',
+    desc: (lv) => `強敵やボスを突進で通りぬけるたび「かさね」+1（最大 4）。その相手への突進 1かさねにつき ${step(lv, (l) => '+' + pct(STACK_BASE + STACK_STEP * l))}。3秒ぬけないと消える`,
+    apply: (p) => add(p, 'stack', 1),
+  },
+  // ---------------- 必殺技「おやすみの流れ星」を育てる ----------------
+  {
+    id: 'bell', kind: 'passive', name: 'ねがいの鈴', rarity: 'common', maxLevel: 3, color: '#fff1b8', icon: 'note',
+    desc: (lv) => `おやすみの流れ星のゲージが たまりやすく ${step(lv, (l) => '+' + pct(l * 0.15))}`,
+    apply: (p) => add(p, 'specialRate', 0.15),
+  },
+  {
+    id: 'stars', kind: 'passive', name: 'ほしのつらなり', rarity: 'rare', maxLevel: 2, color: '#bfe3ff', icon: 'comet',
+    desc: (lv) => `おやすみの流れ星が ${step(lv, (l) => (l + 1) + 'こ')} に（ふえた星は 60%）。リングごとに タイミングをあわせてね`,
+    apply: (p) => add(p, 'specialStars', 1),
   },
   {
     id: 'hunter', kind: 'passive', name: 'おおものねらい', rarity: 'common', maxLevel: 4, color: '#ffc8d8', icon: 'eye',
@@ -254,9 +262,9 @@ export const UPGRADES = [
   },
   {
     id: 'evo_dozestrike', kind: 'weapon', name: 'まどろみの一閃', rarity: 'evolution', maxLevel: 1, color: '#ffd98a', icon: 'sparkle',
-    base: 'charge', partner: 'sheep',
-    desc: () => '溜めがあっという間に。溜まる速さ 2倍、溜めた突進は会心になる',
-    apply: (p) => { add(p, 'chargeRate', 1); add(p, 'chargeCrit', 1); },
+    base: 'stack', partner: 'sheep',
+    desc: () => 'かさねが 6 まで。かさねきった一撃は必ず会心になり、かさねは 3 にもどる',
+    apply: (p) => { add(p, 'stackEvo', 1); },
   },
 ];
 
@@ -309,20 +317,6 @@ export function requirementsMet(game, u) {
   return Object.entries(u.requires).every(([id, lv]) => levelOf(game, id) >= lv);
 }
 
-/**
- * 戦闘中のレベルアップ（その戦闘だけの一時強化）の重み。
- * game.permLevels（ランの永続ビルド）にあるものは出やすく＝ビルドの方向で無双できる。
- */
-function weightOf(game, u) {
-  const lv = levelOf(game, u.id);
-  let w = RARITY[u.rarity]?.weight ?? 5;
-  if (lv > 0) w *= 1.6;
-  if (game.permLevels?.[u.id]) w *= 1.6;
-  // 序盤（Lv5 まで）はきらきらを少し控えめ、以降は増やす
-  if (u.rarity === 'rare') w *= (game.stats?.level ?? 1) < 5 ? 0.8 : 1.25;
-  return w;
-}
-
 export function weightedPick(list, weights, rnd = Math.random) {
   let total = 0;
   for (const w of weights) total += w;
@@ -331,21 +325,96 @@ export function weightedPick(list, weights, rnd = Math.random) {
   return list.length - 1;
 }
 
-/** 戦闘中のレベルアップ候補（進化は出ない：進化は永続ビルドで起きる） */
-export function rollUpgrades(game, n = 3) {
-  const avail = UPGRADES.filter((u) => u.rarity !== 'evolution' && levelOf(game, u.id) < u.maxLevel);
+// ---- 戦闘中のレベルアップ（わざ だけ。戦闘ごとに 0 から） --------------------------------------
+/** 所持枠の数（わざ・おまもり）。ここ 1 か所で決める */
+export const SLOTS = { weapon: 6, passive: 6 };
+/** 戦闘中に持っている わざ（進化前の id）。進化しても枠は同じ */
+export function heldWeapons(game) {
+  return UPGRADES.filter((u) => u.kind === 'weapon' && u.rarity !== 'evolution' && levelOf(game, u.id) > 0).map((u) => u.id);
+}
+/** 相方のおまもりを持っているか（game.permLevels = ランのおまもり） */
+const hasPartner = (game, evo) => (game.permLevels?.[evo.partner] || levelOf(game, evo.partner)) > 0;
+/** いま しんか できる（わざ最大 ＋ 相方所持 ＋ まだ進化していない） */
+export function readyEvos(game) {
+  return Object.values(EVO_OF).filter((e) => levelOf(game, e.base) >= BY_ID[e.base].maxLevel && !levelOf(game, e.id) && hasPartner(game, e));
+}
+/** 相方のおまもりを持っている わざ のうち、次のレベルにできるもの（いちばん育っているもの順） */
+function pathWeapons(game, canNew) {
+  return Object.values(EVO_OF)
+    .filter((e) => hasPartner(game, e) && !levelOf(game, e.id))
+    .map((e) => BY_ID[e.base])
+    .filter((u) => { const lv = levelOf(game, u.id); return lv < u.maxLevel && (lv > 0 || canNew); })
+    .sort((a, b) => levelOf(game, b.id) - levelOf(game, a.id));
+}
+
+function weightOf(game, u) {
+  const lv = levelOf(game, u.id);
+  let w = RARITY[u.rarity]?.weight ?? 5;
+  if (lv > 0) w *= 2.2;                        // 育てているわざを続けやすく
+  if (EVO_OF[u.id] && hasPartner(game, EVO_OF[u.id])) w *= 2.5;   // しんかへの道
+  return w;
+}
+
+/**
+ * レベルアップの候補 n 枚（わざ だけ）。戻り値：配列（.pin = ピン札の id か null）
+ *  - しんか できるわざがあれば、しんかを先頭に（ピン）
+ *  - なければ、相方のおまもりを持っているわざの次のレベルを 1 枚（ピン）：持っていれば確実に育つ
+ *  - 残りは重みつき（もっているわざ・相方のいるわざが出やすい）。わざの枠がいっぱいなら新しいわざは出ない
+ * opt.reroll：ねがえり（引き直し）。opt.exclude の札は出さない、重みは平方根、1 枚は持っていないわざ。opt.keep：残すピン札
+ */
+export function rollUpgrades(game, n = 3, opt = {}) {
+  const held = heldWeapons(game);
+  const canNew = held.length < SLOTS.weapon;
+  const exclude = new Set(opt.exclude || []);
   const out = [];
-  const pool = avail.slice();
-  const weights = pool.map((u) => weightOf(game, u));
+  let pin = null;
+  const push = (u) => { out.push(u); exclude.add(u.id); };
+  if (opt.keep && BY_ID[opt.keep]) { push(BY_ID[opt.keep]); pin = opt.keep; }
+  if (!pin) {
+    const evo = readyEvos(game)[0];
+    if (evo) { push(evo); pin = evo.id; }
+  }
+  if (!pin) {
+    const path = pathWeapons(game, canNew).filter((u) => !exclude.has(u.id))[0];
+    if (path) { push(path); pin = path.id; }
+  }
+  for (const e of readyEvos(game)) if (out.length < n && !exclude.has(e.id)) push(e);   // 2 つめの進化
+  const pool = UPGRADES.filter((u) => u.kind === 'weapon' && u.rarity !== 'evolution' && !exclude.has(u.id)
+    && levelOf(game, u.id) < u.maxLevel && (levelOf(game, u.id) > 0 || canNew));
+  const weights = pool.map((u) => (opt.reroll ? Math.sqrt(weightOf(game, u) / (RARITY[u.rarity]?.weight ?? 5)) * (RARITY[u.rarity]?.weight ?? 5) : weightOf(game, u)));
+  if (opt.reroll && out.length < n) {
+    const fresh = pool.map((u, i) => [u, i]).filter(([u]) => !levelOf(game, u.id));
+    if (fresh.length) {
+      const k = weightedPick(fresh, fresh.map(([, i]) => weights[i]));
+      const [u, i] = fresh[k];
+      out.push(u); pool.splice(i, 1); weights.splice(i, 1);
+    }
+  }
   while (out.length < n && pool.length) {
     const i = weightedPick(pool, weights);
     out.push(pool[i]);
     pool.splice(i, 1); weights.splice(i, 1);
   }
-  // 全部上限ならおまけ
-  const fb = FALLBACKS.slice();
+  // わざが出きったら「おまけ」
+  const fb = FALLBACKS.filter((u) => !exclude.has(u.id) || !opt.reroll);
   while (out.length < n && fb.length) out.push(fb.shift());
+  out.pin = pin;
   return out;
+}
+
+/** このおまもりがあると しんか できる わざ（カードの「レシピ」表示用） */
+export function evoHint(u) {
+  if (!u) return null;
+  if (u.kind === 'weapon' && u.rarity !== 'evolution' && EVO_OF[u.id]) {
+    const e = EVO_OF[u.id];
+    return { evo: e, text: `Lv${u.maxLevel} ＋ おまもり『${BY_ID[e.partner].name}』で『${e.name}』に しんか` };
+  }
+  const list = EVO_PARTNER_OF[u.id];
+  if (list?.length) {
+    const e = list[0];
+    return { evo: e, text: `この おまもり があると『${BY_ID[e.base].name}』が『${e.name}』に しんか できる` };
+  }
+  return null;
 }
 
 /** 強化を 1 段階かける（戦闘中のレベルアップ・ビルドの組み立ての両方） */

@@ -1,6 +1,8 @@
 // 戦闘エージェント: ネムの「ぎゅっと突進」、星のかけら弾、悪夢の涙弾、連鎖効果。
 import { TAU, clamp, rand, dist2 } from './util.js';
-import { LANCE_BASE, LANCE_STEP, CHARGE_BASE, CHARGE_STEP } from './upgrades.js';
+import { LANCE_BASE, LANCE_STEP, STACK_BASE, STACK_STEP } from './upgrades.js';
+import { dashRadii, reachAlong, viewRect, targetable, isTall } from './view.js';
+import { addGauge } from './special.js';
 
 const MIN_DASH = 90;          // 最低突進距離
 const MAX_BULLETS = 450;      // 星のかけら弾の上限
@@ -25,8 +27,8 @@ function W(p) {
   return p.w || (p.w = { queue: [], bolts: [], trails: [], rings: [], orbitAngle: 0, orbitHit: new WeakMap(), trailHit: new WeakMap() });
 }
 
-/** コンボによるダメージ倍率。stats.comboDamage = 10 コンボごとの加算率（100 コンボで頭打ち） */
-export const COMBO_DAMAGE_CAP = 100;
+/** コンボによるダメージ倍率。stats.comboDamage = 10 コンボごとの加算率（50 コンボで頭打ち） */
+export const COMBO_DAMAGE_CAP = 50;
 export function comboMul(game) {
   const s = game.player.stats;
   return 1 + (s.comboDamage || 0) * Math.min(game.combo?.count || 0, COMBO_DAMAGE_CAP) / 10;
@@ -37,10 +39,12 @@ export function rollDamage(base, game, forceCrit = false) {
   return { dmg: base * comboMul(game) * (crit ? (s.critMult || 2) : 1), crit };
 }
 
-function nearestEnemy(game, x, y, maxD, exclude) {
+/** いちばん近い悪夢。onScreen = 見えている長方形＋40 の中だけ（自動で狙うもの） */
+function nearestEnemy(game, x, y, maxD, exclude, onScreen = false) {
   let best = null, bd = maxD * maxD;
   for (const e of game.enemies) {
     if (e.dead || (exclude && exclude.has(e))) continue;
+    if (onScreen && !targetable(game, e)) continue;
     const d = dist2(x, y, e.x, e.y);
     if (d < bd) { bd = d; best = e; }
   }
@@ -83,7 +87,7 @@ export class Bullet {
       this.retarget -= wdt;
       if (this.retarget <= 0 || !this.target || this.target.dead || this.hitSet.has(this.target)) {
         this.retarget = 0.15;
-        this.target = nearestEnemy(game, this.x, this.y, 380, this.hitSet);
+        this.target = nearestEnemy(game, this.x, this.y, 380, this.hitSet, true);
       }
       const t = this.target;
       if (t && !t.dead) {
@@ -131,8 +135,28 @@ export class EnemyBullet {
 }
 
 // ---- 突進 -------------------------------------------------------------------
-export function performDash(p, game, tx, ty) {
-  if (p.dashing) { p.dashBuffer = { x: tx, y: ty }; return false; }
+/** 強敵・ボスへのねらいの補正：はじいた向きの ±10° 以内、届く距離の 1.3 倍以内にいれば向きをその中心へ */
+export const ASSIST_DEG = 10, ASSIST_REACH = 1.3;
+export function assistAim(p, game, tx, ty) {
+  if (game.assist === false) return { tx, ty, target: null };
+  const a0 = Math.atan2(ty - p.y, tx - p.x), R = dashReach(p, game) * ASSIST_REACH;
+  let best = null, bd = ASSIST_DEG * Math.PI / 180;
+  for (const e of game.enemies) {
+    if (e.dead || !(e.isBoss || e.elite)) continue;
+    const d = Math.hypot(e.x - p.x, e.y - p.y);
+    if (d > R + e.r || d < 1) continue;
+    let da = Math.atan2(e.y - p.y, e.x - p.x) - a0;
+    da = Math.abs(((da + Math.PI) % TAU + TAU) % TAU - Math.PI);
+    if (da <= bd) { bd = da; best = e; }
+  }
+  if (!best) return { tx, ty, target: null };
+  const d = Math.hypot(tx - p.x, ty - p.y), a = Math.atan2(best.y - p.y, best.x - p.x);
+  return { tx: p.x + Math.cos(a) * d, ty: p.y + Math.sin(a) * d, target: best };
+}
+
+/** o.assist: ねらいの補正をかける（はじき・クリックの突進。ボットも同じ） */
+export function performDash(p, game, tx, ty, o = {}) {
+  if (p.dashing) { p.dashBuffer = { x: tx, y: ty, o }; return false; }
   if (p.dashCharges < 1) {
     p.dashFail = 0.45; // チャージ切れ：足元の星とHUDのまくらが赤く震える（実時間）
     sfx(game, 'noCharge', 0.2);
@@ -140,23 +164,17 @@ export function performDash(p, game, tx, ty) {
     return false;
   }
   p.dashCharges -= 1;
+  if (o.assist !== false) {
+    const A = assistAim(p, game, tx, ty);
+    if (A.target) { tx = A.tx; ty = A.ty; game.assisted = (game.assisted || 0) + 1; }
+  }
   const { nx, ny, len } = predictDash(p, game, tx, ty);
   p.dash = {
-    sx: p.x, sy: p.y, ex: p.x + nx * len, ey: p.y + ny * len, nx, ny,
+    sx: p.x, sy: p.y, ex: p.x + nx * len, ey: p.y + ny * len, nx, ny, len,
     t: 0, dur: clamp(0.08 + (len / 260) * 0.03, 0.08, 0.12), hit: new Set(), hits: 0,
     freeze: 0, stopBudget: HITSTOP_BUDGET,
-    power: 1, powerCrit: false,
+    power: 1, powerCrit: false, bigGauge: null,
   };
-  // ためぎゅっ：溜めた分だけこの突進が強くなる（溜めきると会心にもなる＝進化）
-  const s = p.stats;
-  if (s.charge > 0 && p.chargeLevel > 0.05) {
-    const k = p.chargeLevel;
-    p.dash.power = 1 + k * (CHARGE_BASE + CHARGE_STEP * s.charge);
-    p.dash.powerCrit = k >= 1 && s.chargeCrit > 0;
-    p.dash.charged = k >= 1;
-    if (k >= 1) { game.fx.addLight?.(p.x, p.y, 140, 0.3, '#ffd9e6'); game.fx.burst?.(p.x, p.y, '#ffd9e6', 10, 260, 0.35); }
-    p.chargeLevel = 0;
-  }
   p.dashing = true;
   p.aimAngle = Math.atan2(ny, nx);
   if (Math.abs(nx) > 0.05) p.facing = nx > 0 ? 1 : -1;
@@ -165,11 +183,15 @@ export function performDash(p, game, tx, ty) {
   return true;
 }
 
-/** 突進の最大距離（強化込み） */
-export function dashReach(p) { return Math.max(MIN_DASH, p.stats.dashRange); }
+/**
+ * 突進のいちばん遠い届く距離（楕円の長いほうの半径）。game が無ければ横長の円（stats.dashRange）。
+ * 向きごとの距離は reachAlong（src/view.js）。
+ */
+export function dashReach(p, game) { const { rx, ry } = dashRadii(p, game); return Math.max(MIN_DASH, rx, ry); }
 
 /**
  * (tx,ty) へ突進したときの着地点の予測（performDash と同じ計算）。
+ * 届く範囲は楕円（縦長の画面では縦に長い）。着地点は見えている画面の中に収める。
  * 戻り値: {nx, ny, d: 狙った距離, base: 斬り抜け前の距離, len: 実際の距離, ex, ey, range}
  */
 export function predictDash(p, game, tx, ty) {
@@ -177,23 +199,47 @@ export function predictDash(p, game, tx, ty) {
   let d = Math.hypot(dx, dy);
   if (d < 1) { dx = p.facing || 1; dy = 0; d = 1; }
   const nx = dx / d, ny = dy / d;
-  const range = dashReach(p);
-  const base = clamp(d, MIN_DASH, range);
+  const range = Math.max(MIN_DASH, reachAlong(p, game, nx, ny));
+  let base = clamp(d, MIN_DASH, range);
+  base = Math.max(Math.min(MIN_DASH, base), clampToView(p, game, nx, ny, base));
   const len = passThrough(p, game, nx, ny, base);
   return { nx, ny, d, base, len, ex: p.x + nx * len, ey: p.y + ny * len, range };
 }
 
-/** 斬り抜け：突進の終点が悪夢（特にボス）の体の中なら、向こう側まで突き抜ける */
+/** 着地点が見えている画面の内側（ふちから LAND_MARGIN）に残るよう、距離を縮める */
+const LAND_MARGIN = 34;
+function clampToView(p, game, nx, ny, len) {
+  if (!game?.camera || !game.width) return len;
+  const V = viewRect(game, -LAND_MARGIN);
+  let L = len;
+  if (nx > 1e-4 && p.x + nx * L > V.x1) L = Math.max(0, (V.x1 - p.x) / nx);
+  if (nx < -1e-4 && p.x + nx * L < V.x0) L = Math.max(0, (V.x0 - p.x) / nx);
+  if (ny > 1e-4 && p.y + ny * L > V.y1) L = Math.max(0, (V.y1 - p.y) / ny);
+  if (ny < -1e-4 && p.y + ny * L < V.y0) L = Math.max(0, (V.y0 - p.y) / ny);
+  return L;
+}
+
+/** 大きい悪夢（かさねぎゅっ の相手）：強敵・ボス */
+export const isBig = (e) => !!(e.isBoss || e.elite);
+
+/**
+ * 斬り抜け：突進の終点が悪夢（特にボス）の体の中なら、向こう側まで突き抜ける。
+ * かさねぎゅっ を持っていれば、突進の線が通る強敵・ボスは必ず向こう側まで抜ける（延ばす上限は同じ）。
+ */
 function passThrough(p, game, nx, ny, len) {
+  const through = (p.stats.stack || 0) > 0;
+  const half = (p.stats.dashWidth || 44) / 2;
   for (let iter = 0; iter < 3; iter++) {
     const ex = p.x + nx * len, ey = p.y + ny * len;
     let ext = 0;
     for (const e of game.enemies) {
       if (e.dead || (!e.isBoss && e.r < 18)) continue;
       const R = e.r + p.r + 4;
-      if (dist2(ex, ey, e.x, e.y) >= R * R) continue;
       const along = (e.x - p.x) * nx + (e.y - p.y) * ny;
       const perp2 = Math.max(0, (e.x - p.x) ** 2 + (e.y - p.y) ** 2 - along * along);
+      const inside = dist2(ex, ey, e.x, e.y) < R * R;
+      const crossing = through && isBig(e) && along > 0 && along - e.r < len && perp2 < (e.r + half) ** 2;
+      if (!inside && !crossing) continue;
       const exit = along + Math.sqrt(Math.max(0, R * R - perp2));
       const cap = e.isBoss ? e.r * 2.4 : 70;
       if (exit > len && exit - len <= cap) ext = Math.max(ext, exit - len);
@@ -204,9 +250,50 @@ function passThrough(p, game, nx, ny, len) {
   return len;
 }
 
+/** かさねぎゅっ：いまのかさね（相手・数）。世界時間 STACK_KEEP 秒 抜けなければ 0 */
+export const STACK_KEEP = 3;
+export function stackState(p, game) {
+  const w = W(p), S = w.stack;
+  if (!S || !S.n) return null;
+  if (S.target?.dead || (game.time ?? 0) - S.t > STACK_KEEP) { S.n = 0; S.target = null; return null; }
+  return S;
+}
+export const stackCap = (s) => ((s.stackEvo || 0) > 0 ? 6 : 4);
+/** 大物 e へのかさねの倍率と、確定会心か（満タンの一撃・進化） */
+function stackBonus(p, game, e) {
+  const s = p.stats;
+  if (!(s.stack > 0) || !isBig(e)) return { mul: 1, crit: false };
+  const S = stackState(p, game);
+  if (!S || S.target !== e) return { mul: 1, crit: false };
+  const per = STACK_BASE + STACK_STEP * s.stack;
+  return { mul: 1 + per * S.n, crit: s.stackEvo > 0 && S.n >= stackCap(s) };
+}
+/** 突進が大物を通り抜けた：かさね +1（別の大物なら半分にしてから） */
+function addStack(p, game, e) {
+  const s = p.stats, w = W(p);
+  const S = (w.stack ||= { n: 0, target: null, t: 0, pop: 0 });
+  stackState(p, game);
+  if (S.target && S.target !== e && S.n > 0) S.n = Math.floor(S.n / 2);
+  if (S.crit) { S.n = 3; S.crit = false; }
+  S.target = e;
+  S.n = Math.min(stackCap(s), S.n + 1);
+  S.t = game.time ?? 0;
+  S.pop = 0.35;
+}
+
 function dashHit(p, game, e, cx, cy, mul, light) {
   const s = p.stats, D = p.dash;
-  const { dmg, crit } = rollDamage(s.dashDamage * mul * (D ? D.power : 1), game, !!D?.powerCrit);
+  // 必殺技のゲージ：雑魚に当てるたび少し、大物には突進 1 回につき +3
+  if (isBig(e)) { if (D && D.bigGauge !== e) { D.bigGauge = e; addGauge(game, 3); } }
+  else addGauge(game, 0.35);
+  const sb = stackBonus(p, game, e);
+  const { dmg, crit } = rollDamage(s.dashDamage * mul * (D ? D.power : 1) * sb.mul, game, !!D?.powerCrit || sb.crit);
+  if (sb.crit) {
+    const S = W(p).stack; if (S) S.crit = true;
+    // まどろみの一閃：満タンの一撃に残像の一閃（見た目だけ）
+    if (D) game.fx.slashTrail?.(D.sx - D.nx * 30, D.sy - D.ny * 30, D.ex + D.nx * 40, D.ey + D.ny * 40, s.dashWidth * 1.6, '#ffd98a');
+    game.fx.floatText?.(e.x, e.y - e.r - 20, 'まどろみの一閃', '#ffe9a8', 16);
+  }
   e.takeDamage(dmg, game, { x: cx, y: cy, vx: D ? D.nx : 0, vy: D ? D.ny : 0, crit, source: 'dash', knock: light ? 200 : 340 });
   game.fx.burst?.(e.x, e.y, Math.random() < 0.5 ? '#fbf7ff' : '#cbb8f0', light ? 4 : 7, 220, 0.4);
   sfx(game, 'hit', 0.035);
@@ -263,6 +350,14 @@ function updateDash(dt, p, game) {
 
 function endDash(p, game) {
   const D = p.dash, s = p.stats, w = W(p);
+  // かさねぎゅっ：突進の線で通り抜けた大物（終点がその体の中心より向こう）
+  if (s.stack > 0) {
+    for (const e of D.hit) {
+      if (!isBig(e) || e.dead) continue;
+      const along = (e.x - D.sx) * D.nx + (e.y - D.sy) * D.ny;
+      if (D.len >= along + e.r * 0.5) addStack(p, game, e);
+    }
+  }
   const landHits = landingShockwave(p, game, D);
   if (s.lance > 0) fireLances(p, game, D);
   if (D.hits + landHits > 0) game.fx.addLight?.(p.x, p.y, 120 + (D.hits + landHits) * 12, 0.3, '#e9dcff');
@@ -275,7 +370,7 @@ function endDash(p, game) {
   p.dash = null;
   p.dashGrace = 0.12;
   p.vx *= 0.15; p.vy *= 0.15;
-  if (p.dashBuffer) { const b = p.dashBuffer; p.dashBuffer = null; performDash(p, game, b.x, b.y); }
+  if (p.dashBuffer) { const b = p.dashBuffer; p.dashBuffer = null; performDash(p, game, b.x, b.y, b.o); }
 }
 
 /**
@@ -287,12 +382,14 @@ function endDash(p, game) {
  */
 const LAND_POP = 0.3;        // 押し返しのうち、その場で動かす割合
 const LAND_DECAY = 9;        // enemies.js の押し返しの減衰（exp(-9t)）。移動量 ≒ 速度 / 9
+const LAND_AHEAD = 16;       // 衝撃波の中心を突進の向きへずらす距離
 function landingShockwave(p, game, D) {
   const s = p.stats;
   const R = Math.max(30, s.landRadius ?? 84, (s.dashWidth || 0) * 0.9);
   const mul = s.landDamage ?? 0.5;
   const knock = s.landKnockback ?? 420;
-  const x = p.x, y = p.y;
+  // 中心は突進の向きへ少し前（縦の突進で前の群れに当たりやすく）
+  const x = p.x + (D ? D.nx * LAND_AHEAD : 0), y = p.y + (D ? D.ny * LAND_AHEAD : 0);
   let hits = 0, kills = 0, streaks = 0;
   for (let i = 0; i < game.enemies.length; i++) {
     const en = game.enemies[i];
@@ -306,8 +403,10 @@ function landingShockwave(p, game, D) {
     // 押す向き：着地点から外へ。真上に重なっていたら突進の向きへ
     let ux = d > 0.5 ? (en.x - x) / d : (D ? D.nx : 1), uy = d > 0.5 ? (en.y - y) / d : (D ? D.ny : 0);
     hits++;
+    if (!isBig(en)) addGauge(game, 0.2);
     if (mul > 0) {
-      const { dmg, crit } = rollDamage(s.dashDamage * mul * (D ? D.power : 1), game);
+      const sb = stackBonus(p, game, en);
+      const { dmg, crit } = rollDamage(s.dashDamage * mul * (D ? D.power : 1) * sb.mul, game);
       en.takeDamage(dmg, game, { x: en.x - ux, y: en.y - uy, crit, source: 'dash', knock: kn * (1 - LAND_POP) });
     } else if (!en.isBoss) {
       const k = kn * (1 - LAND_POP) / (en.mass || 1);
@@ -354,16 +453,12 @@ function landingShockwave(p, game, D) {
  * つらぬく一撃：突進の終わりに、近くでいちばん大きな悪夢（強敵・ボス優先、残り HP の多い順）へ
  * 狙いを固定した星の槍を飛ばす。単体向けの大きな一撃（強敵・ボスが硬すぎないように）。
  */
-const LANCE_RANGE = 520;
 function fireLances(p, game, D) {
   const s = p.stats;
   const n = Math.max(1, Math.round(s.lanceCount || 1));
   const cand = [];
   for (const e of game.enemies) {
-    if (e.dead) continue;
-    const d2 = dist2(p.x, p.y, e.x, e.y);
-    const R = LANCE_RANGE + e.r;
-    if (d2 > R * R) continue;
+    if (e.dead || !targetable(game, e)) continue;   // 見えている画面（＋40）の中だけを狙う
     cand.push({ e, score: (e.isBoss || e.elite ? 1e7 : 0) + e.hp });
   }
   if (!cand.length) return;
@@ -384,8 +479,14 @@ export function spawnShards(game, x, y, n, baseAngle, spread) {
   const p = game.player, s = p.stats;
   n = Math.min(Math.floor(n), MAX_BULLETS - game.bullets.length);
   if (n <= 0) return;
+  // 縦長の画面：360° に撒くかけらの 2/3 を上下 ±50° の扇へ（横へ出たかけらはすぐ画面の外へ出るため）
+  const tall = spread >= TAU - 0.01 && isTall(game);
+  const nv = tall ? Math.round(n * 2 / 3) : 0;
   for (let i = 0; i < n; i++) {
-    const a = spread >= TAU - 0.01
+    let a;
+    if (tall && i < nv) a = (i % 2 ? Math.PI / 2 : -Math.PI / 2) + rand(-1, 1) * (50 * Math.PI / 180);
+    else if (tall) a = baseAngle + ((i - nv) / Math.max(1, n - nv)) * TAU;
+    else a = spread >= TAU - 0.01
       ? baseAngle + (i / n) * TAU
       : baseAngle + (n === 1 ? rand(-0.15, 0.15) : -spread / 2 + spread * (i / (n - 1)));
     const sp = rand(420, 500);
@@ -418,7 +519,7 @@ function doBolt(game, j) {
   if (j.from) seen.add(j.from);
   let x = j.x, y = j.y;
   for (let k = 0; k < j.jumps; k++) {
-    const e = nearestEnemy(game, x, y, 240, seen);
+    const e = nearestEnemy(game, x, y, 240, seen, true);   // 跳ぶ先は見えている画面の中だけ
     if (!e) break;
     seen.add(e);
     w.bolts.push({ x1: x, y1: y, x2: e.x, y2: e.y, life: 0.28, max: 0.28, seed: Math.random() * 100 });
@@ -457,6 +558,7 @@ function processQueue(dt, game) {
 export function onKill(enemy, game, source) {
   const p = game.player;
   if (!p) return;
+  if (source !== 'special') addGauge(game, 0.3);
   const s = p.stats, w = W(p);
   if (s.healOnKill > 0) p.heal(s.healOnKill);
   if (s.shardsOnKill > 0) spawnShards(game, enemy.x, enemy.y, s.shardsOnKill, Math.random() * TAU, TAU);
@@ -489,6 +591,11 @@ export function onPlayerHurt(game) {
   game.fx.burst?.(p.x, p.y, '#f5b5c8', 10, 180, 0.5);
 }
 
+/** モフの周回半径（n ひき） */
+export const orbitRadius = (n) => 78 + n * 6;
+/** ねがえりの残光：帯の幅の下限 */
+export const TRAIL_MIN_W = 56;
+
 // ---- 毎フレーム --------------------------------------------------------------
 export function updatePlayerWeapons(dt, p, game) {
   const w = W(p), s = p.stats;
@@ -500,8 +607,8 @@ export function updatePlayerWeapons(dt, p, game) {
   if (s.orbitals > 0) {
     const n = Math.floor(s.orbitals);
     w.orbitAngle += wdt * 3.2;
-    const R = 62 + n * 5;
-    const hitR = 16;
+    const R = orbitRadius(n);
+    const hitR = 20;
     for (let i = 0; i < n; i++) {
       const a = w.orbitAngle + (i / n) * TAU;
       const ox = p.x + Math.cos(a) * R, oy = p.y + Math.sin(a) * R;
@@ -511,8 +618,8 @@ export function updatePlayerWeapons(dt, p, game) {
         if (dist2(ox, oy, e.x, e.y) > rr * rr) continue;
         const next = w.orbitHit.get(e);
         if (next !== undefined && game.time < next) continue;
-        w.orbitHit.set(e, game.time + 0.45);
-        const { dmg, crit } = rollDamage(s.dashDamage * 0.45, game);
+        w.orbitHit.set(e, game.time + 0.4);
+        const { dmg, crit } = rollDamage(s.dashDamage * 0.6, game);
         e.takeDamage(dmg, game, { x: ox, y: oy, crit, source: 'orbit', knock: 180 });
         game.fx.burst?.(e.x, e.y, '#fbf7ff', 4, 120, 0.3);
         sfx(game, 'hit', 0.06);
@@ -526,8 +633,8 @@ export function updatePlayerWeapons(dt, p, game) {
     t.tick -= wdt;
     if (t.tick <= 0 && t.life > 0) {
       t.tick = 0.25;
-      const half = s.dashWidth * 0.5;
-      const dmg = s.dashDamage * 0.2 * s.afterimage * comboMul(game);
+      const half = Math.max(s.dashWidth, TRAIL_MIN_W) * 0.5;
+      const dmg = s.dashDamage * 0.3 * s.afterimage * comboMul(game);
       for (const e of game.enemies) {
         if (e.dead) continue;
         // 帯が何本重なっても、同じ悪夢には 0.25 秒に 1 回だけ（大きなボスが溶けすぎないように）
