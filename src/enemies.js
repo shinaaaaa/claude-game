@@ -2,6 +2,7 @@
 import { TAU, clamp, rand, randInt, dist2 } from './util.js';
 import { EnemyBullet, sfx } from './weapons.js';
 import { sayLine } from './characters.js';
+import { isTall } from './view.js';
 
 const BOSS_TIME = 300;
 const MAX_ENEMIES = 300;
@@ -27,7 +28,7 @@ const DEFS = {
   eyecloud: { r: 9, hp: 12, speed: 108, xp: 1, dmg: 6, mass: 0.6 },
   crescent: { r: 16, hp: 42, speed: 62, xp: 2, dmg: 12, mass: 1.3 },
   weepstar: { r: 14, hp: 32, speed: 82, xp: 2, dmg: 8, mass: 1 },
-  clock:    { r: 27, hp: 180, speed: 34, xp: 6, dmg: 16, mass: 4 },
+  clock:    { r: 27, hp: 180, speed: 34, xp: 6, dmg: 13, mass: 4 },
   furball:  { r: 20, hp: 50, speed: 58, xp: 2, dmg: 10, mass: 1.5 },
   boss:     { r: 74, hp: 36000, speed: 55, xp: 40, dmg: 18, mass: 1e9 },
 };
@@ -52,6 +53,8 @@ export function hpMulAt(t) { return 1 + t / 150 + (t / 200) ** 2; }       // 300
 export function dmgMulAt(t) { return Math.min(1, 0.65 + t / 90); }       // 最初の 30 秒は接触ダメージ控えめ（慣れる時間）
 export function spdMulAt(t) { return 1 + Math.min(0.4, t / 600); }      // 300 秒で 1.4 倍まで
 const SWARM_SPEED = 1.25;                                                  // 群れのひつじは少し急ぎ足
+const BOSS_ADD_T = 30, BOSS_ADD_HP_T = 120;                                 // ボス戦のおとも：顔ぶれは 30 秒、固さは 120 秒の表
+const SPAWN_PAD = 80;                                                       // 画面の外のどれだけ先に出るか
 const BOSS_ADD_RATE = 5;                                                   // ボス戦中のおとも（連鎖の燃料）体/秒
 
 const CRESCENT_ROLL_SPEED = 480, CRESCENT_ROLL_TIME = 0.65;
@@ -558,7 +561,11 @@ const BOSS_PATTERNS = {
 
 // ボスが受けるダメージ倍率。連鎖の余波（爆発・かけら・流れ星・残光）は 0.6 倍、
 // まくらで直接斬り抜ける突進は 1.5 倍。ボス戦は「突進で斬り抜ける」のが主役。
-const BOSS_RESIST = { dash: 1.5, lance: 0.75, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
+const BOSS_RESIST = { dash: 1.5, lance: 1.0, orbit: 0.8, shard: 0.6, explosion: 0.6, lightning: 0.6, trail: 0.6 };
+/** ボスの攻撃のダメージ（ボス戦で受けるダメージの 3 割以上がボス本体から来るように） */
+export const BOSS_DMG = { frag: 17, tears: 10, aim: 12 };
+/** 縦長の画面でのボスの居場所：7 割は上、下のときは利き手と反対へずらす。|dx| ≤ 150、たての距離 260〜320 */
+export const BOSS_POS = { above: 0.7, maxDx: 150, dy0: 260, dy1: 320, belowDx: 110 };
 /** フェーズが変わった直後の「すき」（世界秒）と、その間のダメージ倍率 */
 const BOSS_DAZE = 2.6, BOSS_DAZE_MUL = 1.6;
 
@@ -604,9 +611,21 @@ export class Boss extends Enemy {
     // 移動：ネムから一定距離を保ってゆらゆら
     const dx = this.x - p.x, dy = this.y - p.y;
     const d = Math.hypot(dx, dy) || 1;
-    const want = 250;
-    const orbit = 0.35 + this.phase * 0.1;
-    const tx = p.x + (dx / d) * want + (-dy / d) * 60 * orbit, ty = p.y + (dy / d) * want + (dx / d) * 60 * orbit;
+    let tx, ty;
+    if (isTall(game)) {
+      // 縦長：ふだんは上（親指で隠れない）。ときどき下へ回るが、そのときは利き手と反対の側へ
+      const P = BOSS_POS;
+      if (this.side === undefined) this.side = 'up';
+      const sway = Math.sin(this.t * (0.6 + this.phase * 0.15));
+      const left = (game.save?.settings?.hand || 'right') === 'left';
+      const vy = P.dy0 + (P.dy1 - P.dy0) * (0.5 + 0.5 * Math.sin(this.t * 0.45));
+      if (this.side === 'up') { tx = p.x + clamp(dx * 0.9 + sway * 40, -P.maxDx, P.maxDx); ty = p.y - vy; }
+      else { tx = p.x + (left ? 1 : -1) * P.belowDx + sway * 40; ty = p.y + vy; }
+    } else {
+      const want = 250;
+      const orbit = 0.35 + this.phase * 0.1;
+      tx = p.x + (dx / d) * want + (-dy / d) * 60 * orbit; ty = p.y + (dy / d) * want + (dx / d) * 60 * orbit;
+    }
     const sp = (this.mode === 'intro' ? 20 : this.speed + this.phase * 12) * wdt;
     const mx = tx - this.x, my = ty - this.y, ml = Math.hypot(mx, my);
     if (ml > 1) { this.x += mx / ml * Math.min(ml, sp); this.y += my / ml * Math.min(ml, sp); }
@@ -617,7 +636,7 @@ export class Boss extends Enemy {
       if (h.t <= 0 && !h.done) {
         h.done = true;
         const rr = h.r + p.r;
-        if (dist2(h.x, h.y, p.x, p.y) < rr * rr) p.hurt(14, game, this);
+        if (dist2(h.x, h.y, p.x, p.y) < rr * rr) p.hurt(BOSS_DMG.frag, game, this);
         game.fx.burst?.(h.x, h.y, '#cbb8f0', 10, 220, 0.5);
         game.fx.shake?.(4);
         sfx(game, 'explode', 0.08);
@@ -648,7 +667,7 @@ export class Boss extends Enemy {
           const T = this.tele;
           for (let i = 0; i < T.n; i++) {
             const a = T.base + (i - (T.n - 1) / 2) * T.gap;
-            game.enemyBullets.push(new EnemyBullet(this.x, this.y, Math.cos(a) * 240, Math.sin(a) * 240, 10, { r: 8 }));
+            game.enemyBullets.push(new EnemyBullet(this.x, this.y, Math.cos(a) * 240, Math.sin(a) * 240, BOSS_DMG.aim, { r: 8 }));
           }
           sfx(game, 'shard', 0.05);
           this.endAttack();
@@ -697,6 +716,8 @@ export class Boss extends Enemy {
     const list = BOSS_PATTERNS[this.phase];
     const kind = list[this.atk % list.length];
     this.atk++;
+    // 縦長：攻撃のたびに上か下かを決めなおす（7 割は上）
+    this.side = Math.random() < BOSS_POS.above ? 'up' : 'down';
     const p = game.player;
     const ph = this.phase;
     const toP = Math.atan2(p.y - this.y, p.x - this.x);
@@ -747,7 +768,7 @@ export class Boss extends Enemy {
     for (let i = 0; i < n; i++) {
       const a = base + i / n * TAU;
       game.enemyBullets.push(new EnemyBullet(this.x + Math.cos(a) * this.r * 0.6, this.y + Math.sin(a) * this.r * 0.6,
-        Math.cos(a) * speed, Math.sin(a) * speed, 9));
+        Math.cos(a) * speed, Math.sin(a) * speed, BOSS_DMG.tears));
     }
     sfx(game, 'shard', 0.05);
   }
@@ -1218,12 +1239,16 @@ export class WaveDirector {
 
   spawnRadius(game) { return Math.hypot(game.width || 1280, game.height || 720) / 2 + 60; }
 
+  /** 画面のすぐ外（見えている長方形＋SPAWN_PAD の上。カメラについていく）。進行方向に少し寄せる */
   spawnPoint(game, R) {
-    const p = game.player;
+    void R;
+    const p = game.player, c = game.camera || p;
     let a = rand(0, TAU);
-    // 進行方向に少し寄せる
     if ((p.vx || p.vy) && Math.random() < 0.4) a = Math.atan2(p.vy, p.vx) + rand(-0.9, 0.9);
-    return { x: p.x + Math.cos(a) * R, y: p.y + Math.sin(a) * R };
+    const hw = (game.width || 1280) / 2 + SPAWN_PAD, hh = (game.height || 720) / 2 + SPAWN_PAD;
+    const cs = Math.cos(a), sn = Math.sin(a);
+    const k = Math.min(Math.abs(cs) > 1e-6 ? hw / Math.abs(cs) : 1e9, Math.abs(sn) > 1e-6 ? hh / Math.abs(sn) : 1e9);
+    return { x: c.x + cs * k, y: c.y + sn * k };
   }
 
   update(wdt, game) {
@@ -1244,11 +1269,12 @@ export class WaveDirector {
     if (over) rate = 0;
     this.spawnAcc += rate * wdt;
     const R = this.spawnRadius(game);
-    const hpMul = hpMulAt(T) * (B?.hpMul ?? 1), spdMul = spdMulAt(T) * (B?.spdMul ?? 1), dmgMul = dmgMulAt(T) * (B?.dmgMul ?? 1);
+    // ボス戦のおともは軽め（序盤の顔ぶれ・固さ）：ボスの攻撃をよけながら連鎖の燃料にする
+    const hpMul = (bossFight ? hpMulAt(BOSS_ADD_HP_T) : hpMulAt(T)) * (B?.hpMul ?? 1), spdMul = spdMulAt(T) * (B?.spdMul ?? 1), dmgMul = dmgMulAt(T) * (B?.dmgMul ?? 1);
     while (this.spawnAcc >= 1) {
       this.spawnAcc -= 1;
       if (game.enemies.length >= cap) continue;
-      this.spawnOne(game, T, R, hpMul, cap, spdMul, dmgMul);
+      this.spawnOne(game, bossFight ? BOSS_ADD_T : T, R, hpMul, cap, spdMul, dmgMul);
     }
     if (!bossFight && !over && B?.kind !== 'boss') {
       this.swarmT -= wdt;
@@ -1284,7 +1310,7 @@ export class WaveDirector {
       ['crescent', t > 35 ? 1.2 + t / 120 : 0],
       ['weepstar', t > 60 ? 1 + t / 150 : 0],
       ['furball', t > 90 ? 1.2 : 0],
-      ['clock', t > 140 ? 0.4 + t / 300 : 0],
+      ['clock', t > 140 ? 0.15 + (t - 140) / 400 : 0],
     ];
     let sum = 0;
     for (const w of W) sum += w[1];
@@ -1311,17 +1337,20 @@ export class WaveDirector {
     const spdMul = SWARM_SPEED * spdMulAt(t) * (this.battle?.spdMul ?? 1);
     const full = Math.random() < 0.6;
     const base = rand(0, TAU);
+    // 画面の形にあわせた楕円（縦長なら縦に長い輪）。中心はカメラ
+    const c = game.camera || p, ex = (game.width || 1280) / 2 + SPAWN_PAD, ey = (game.height || 720) / 2 + SPAWN_PAD;
+    const k0 = Math.SQRT2 * 0.92;
     for (let i = 0; i < n; i++) {
       const a = full ? base + i / n * TAU : base + rand(-0.9, 0.9);
-      const rr = R * (full ? 0.92 : 1) + rand(0, full ? 30 : 160);
-      game.enemies.push(createEnemy('lamb', p.x + Math.cos(a) * rr, p.y + Math.sin(a) * rr, game, { hpMul, spdMul }));
+      const add = rand(0, full ? 30 : 160);
+      game.enemies.push(createEnemy('lamb', c.x + Math.cos(a) * (ex * k0 + add), c.y + Math.sin(a) * (ey * k0 + add), game, { hpMul, spdMul }));
     }
     game.fx.floatText?.(p.x, p.y - 64, full ? 'ひつじにかこまれた…！' : 'ひつじの群れ…！', '#f5b5c8', 18);
   }
 
   spawnBoss(game) {
     const p = game.player;
-    const boss = new Boss(p.x, p.y - 330, game, { hp: this.battle?.bossHp });
+    const boss = new Boss(p.x, p.y - (isTall(game) ? BOSS_POS.dy1 + 40 : 330), game, { hp: this.battle?.bossHp });
     this.boss = boss;
     game.boss = boss;
     game.enemies.push(boss);

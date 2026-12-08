@@ -6,6 +6,7 @@ import { GfxCtx } from './gfx.js';
 import { ENEMY_ART as ART } from '../enemies.js';
 import { SHEEP_V, SHEEP_F, EYE_DIRS, WEEP_F, FUR_F, CLOCK_BELL_F, HEAL_F } from './textures.js';
 import { drawNemuVector } from '../characters.js';
+import { orbitRadius, TRAIL_MIN_W } from '../weapons.js';
 
 const TAU = Math.PI * 2;
 const frac = (v) => v - Math.floor(v);
@@ -337,7 +338,7 @@ export class PlayerFxView {
       // 残像の帯
       for (const tr of w.trails) {
         const a = Math.max(0, Math.min(1, tr.life / tr.max));
-        seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, s.dashWidth * 0.7, C_LAV, 0.2 * a, true);
+        seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, Math.max(s.dashWidth, TRAIL_MIN_W) * 0.7, C_LAV, 0.2 * a, true);
         seg(B, T, tr.x1, tr.y1, tr.x2, tr.y2, 2, C_WHITE, 0.5 * a, false);
         const dx = tr.x2 - tr.x1, dy = tr.y2 - tr.y1, l = Math.hypot(dx, dy) || 1;
         for (let i = 0; i < 7; i++) {
@@ -393,7 +394,7 @@ export class OrbitalView {
     B.begin(); G.begin();
     const n = Math.floor(p.stats?.orbitals || 0);
     if (n > 0 && p.w && game.state !== 'title') {
-      const R = 62 + n * 5;
+      const R = orbitRadius(n);
       for (let i = 0; i < n; i++) {
         const a = p.w.orbitAngle + (i / n) * TAU;
         const t = (game.realTime || 0) + i;

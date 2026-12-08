@@ -10,6 +10,10 @@
 //  - 画面の大きさ・解像度・タッチ／マウスが変わったら全部作り直す（めったに起きない）。
 import * as PIXI from '../../vendor/pixi.min.mjs';
 import { input } from '../input.js';
+import { hudLayout } from '../view.js';
+import { GAUGE_MAX, ringState, BELL_GAP, RING_T, FALL_T, GRADES } from '../special.js';
+import { stackState, stackCap } from '../weapons.js';
+import { getUpgrade } from '../upgrades.js';
 import { portraitArt, drawNemuFramed, nemuFraming } from '../characters.js';
 import {
   C, FONT, TAU, BOSS_TIME, font, clamp, easeOutCubic, easeOutBack, fmt, rr, starPath, softStar, sparkle, outlined, wrapText,
@@ -47,10 +51,13 @@ export class HudView {
     const px = this.px;
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.ceil(w * px)); c.height = Math.max(1, Math.ceil(h * px));
+    // 先にソースを作る：CanvasSource は解像度の丸めでキャンバスを作り直す（＝中身が消える）ことがあるので、描くのはその後
+    const src = new PIXI.CanvasSource({ resource: c, resolution: px, scaleMode: 'linear' });
     const g = c.getContext('2d');
-    g.scale(px, px);
+    g.setTransform(c.width / (w || 1), 0, 0, c.height / (h || 1), 0, 0);
     draw(g);
-    t = new PIXI.Texture({ source: new PIXI.CanvasSource({ resource: c, resolution: px, scaleMode: 'linear' }) });
+    src.update();
+    t = new PIXI.Texture({ source: src });
     this.tex.set(key, t);
     return t;
   }
@@ -119,6 +126,9 @@ export class HudView {
     this.installFonts();
     const ui = game.ui;
     this.W = ui.W; this.H = ui.H; this.port = ui.portrait;
+    const LY = (this.LY = hudLayout(game));
+    // 上の帯：縦長ではセーフエリア（ノッチ）の下から
+    this.T0 = this.port ? Math.max(0, LY.top - 12 * LY.k) : 0;
     const root = (this.root = new PIXI.Container({ label: 'hud' }));
     this.layer.addChild(root);
     const add = (o, parent = root) => { parent.addChild(o); return o; };
@@ -133,6 +143,8 @@ export class HudView {
     this.buildTimeStop(add);
     this.buildBossBanner(add);
     this.buildPauseButton(add, ui);
+    this.buildSpecial(add);
+    this.buildMarkers(add);
     this.bubbleC = add(new PIXI.Container({ label: 'bubble' })); this.bubbleFor = null;
     this.cutC = add(new PIXI.Container({ label: 'cutIn' })); this.cutFor = null;
     this.buildStick(add);
@@ -140,7 +152,7 @@ export class HudView {
 
   // ---- XP バー -------------------------------------------------------------------
   buildXp(add) {
-    const W = this.W, xx = 14, xy = 8, xw = W - 28, xh = 9;
+    const W = this.W, xx = 14, xy = 8 + this.T0, xw = W - 28, xh = 9;
     this.xpL = { xx, xy, xw, xh };
     add(new PIXI.Graphics()).roundRect(xx, xy, xw, xh, xh / 2).fill({ color: 'rgb(30,24,64)', alpha: 0.55 });
     this.xpFill = add(new PIXI.Graphics()); this.xpQ = -1;
@@ -172,7 +184,7 @@ export class HudView {
   // ---- 星明かり（HP）とまくら（突進チャージ） ----------------------------------------
   buildLight(add) {
     const port = this.port;
-    const x = port ? 10 : 14, y = port ? 22 : 24, w = port ? Math.min(250, this.W * 0.47) : 268, h = 76;
+    const x = port ? 10 : 14, y = (port ? 22 : 24) + this.T0, w = port ? Math.min(250, this.W * 0.47) : 268, h = 76;
     const bx = x + 76, bw = w - 92, gy = y + 29, gh = 11;
     const sx = x + 38, sy = y + 38, R = 25;
     this.lightL = { x, y, w, h, bx, bw, gy, gh, sx, sy, R };
@@ -283,8 +295,8 @@ export class HudView {
 
   // ---- 右上：レベルと撃破数 ---------------------------------------------------------
   buildTopRight(add, ui) {
-    const pb = ui.pauseButtonRect();
-    const w = this.port ? 150 : 168, h = 62, x = (pb ? pb.x - 8 : this.W - 14) - w, y = this.port ? 22 : 24;
+    void ui;
+    const w = this.port ? 150 : 168, h = 62, x = this.W - 14 - w, y = (this.port ? 22 : 24) + this.T0;
     const m = 2;
     const panel = add(new PIXI.Sprite(this.bake(`trPanel|${w}`, w + m * 2, h + m * 2, (g) => {
       g.translate(m - x, m - y);
@@ -323,7 +335,7 @@ export class HudView {
   // ---- 夜明けまでの時計 -----------------------------------------------------------
   buildClock(add) {
     const label = this.clockLabel || '夜明けまで';
-    const W = this.W, w = 200, x = W / 2 - w / 2, y = this.port ? 106 : 22, h = 50;
+    const W = this.W, w = 200, x = W / 2 - w / 2, y = this.port ? 106 + this.T0 : 22, h = 50;
     const tx0 = x + 22, tx1 = x + w - 22, ty = y + h + 7;
     this.clockL = { x, y, w, h, tx0, tx1, ty };
     const C2 = (this.clockC = add(new PIXI.Container({ label: 'clock' })));
@@ -372,7 +384,7 @@ export class HudView {
     for (const ch of C2.removeChildren()) ch.destroy();
     const name = foe.name || '夜喰い月', sub = foe.isBoss ? '夜明けはもうすぐ…' : 'ぬし：たおせば この夜をすすめる';
     this.bossName = name;
-    const bw = port ? W * 0.72 : Math.min(560, W * 0.46), bx = W / 2 - bw / 2 + (port ? 12 : 0), by = port ? 128 : 46, bh = 16;
+    const bw = port ? W * 0.72 : Math.min(560, W * 0.46), bx = W / 2 - bw / 2 + (port ? 12 : 0), by = port ? 128 + this.T0 : 46, bh = 16;
     this.bossL = { bw, bx, by, bh };
     const top = by - 34, left = bx - 44, ww = bw + 60, hh = bh + 70;
     const frame = new PIXI.Sprite(this.bake(`bossFrame|${name}`, ww, hh, (g) => {
@@ -472,17 +484,22 @@ export class HudView {
       this.icons = [];
       const list = ui.buildList();
       const W = this.W, H = this.H, port = this.port;
-      const R = port ? 10 : 13, gap = 6, perRow = Math.max(4, Math.floor((W * 0.36) / (R * 2 + gap)));
-      const colTop = H * 0.3 + 92, step = R * 2 + 14, perCol = Math.max(3, Math.floor((H * 0.62 - colTop) / step));
-      list.forEach(({ u, lv }, i) => {
-        let x, y;
-        if (port) { const col = Math.floor(i / perCol), row = i % perCol; x = W - 14 - R - col * (R * 2 + 8); y = colTop + row * step; }
-        else { const row = Math.floor(i / perRow), col = i % perRow; x = W - 20 - R - col * (R * 2 + gap); y = H - 20 - R - row * (R * 2 + gap + 6); }
+      // 1 列だけ（最大 ICON_MAX こ、あふれたら「+n」）。縦長は上の帯の下、横長は右下
+      const R = port ? 10 : 13, gap = port ? 5 : 6, ICON_MAX = 12;
+      const n = Math.min(list.length, ICON_MAX), extra = list.length - n;
+      const y = port ? 190 + this.T0 : H - 20 - R;
+      list.slice(0, n).forEach(({ u, lv }, i) => {
+        const x = port ? W / 2 - ((n - 1) * (R * 2 + gap)) / 2 + i * (R * 2 + gap) : W - 20 - R - (n - 1 - i) * (R * 2 + gap);
         const s = C2.addChild(new PIXI.Sprite(this.iconTex(u, lv, R, false)));
         const S = R * 2 + 20;
         s.anchor.set(0.5, (S / 2 - 3) / S); s.position.set(x, y);
         this.icons.push({ s, u, lv, R, glow: false });
       });
+      if (extra > 0) {
+        const t = C2.addChild(this.num(this.fNum, 13, 'left'));
+        const lastX = port ? W / 2 + ((n - 1) * (R * 2 + gap)) / 2 : W - 20 - R;
+        this.setNum(t, `+${extra}`, port ? lastX + R + 4 : W - 20 - R * 2 - (n - 1) * (R * 2 + gap) - 30, y + 4);
+      }
     }
     // 取ったばかりの強化：少し大きく、光る
     for (const I of this.icons) {
@@ -499,7 +516,7 @@ export class HudView {
     const text = '時間がとまってる';
     measureCtx.font = font(15, 700);
     const tw = measureCtx.measureText(text).width + 70;
-    const x = W / 2, y = this.port ? H * 0.62 : H - 40;
+    const x = W / 2, y = this.port ? Math.max(H * 0.18 + this.T0 * 0.5, 234 + this.T0) : this.LY.special.y - this.LY.special.vr - 30;  // わざの列（190）の下
     const C2 = (this.stopC = add(new PIXI.Container({ label: 'timeStop' })));
     const pill = C2.addChild(new PIXI.Sprite(this.bake('stopPill', tw + 4, 36, (g) => {
       g.translate(2 + tw / 2 - x, 18 - y);
@@ -552,7 +569,6 @@ export class HudView {
   buildPauseButton(add, ui) {
     const r = ui.pauseButtonRect();
     this.pauseS = null;
-    if (!r) return;
     const cx = r.x + r.w / 2, cy = r.y + r.h / 2, S = r.w + 6;
     this.pauseS = add(new PIXI.Sprite(this.bake('pauseBtn', S, S, (g) => {
       g.translate(S / 2, S / 2);
@@ -576,7 +592,7 @@ export class HudView {
     this.dropTex('bubble|');
     this.bubbleFor = b;
     const H = this.H, R = 34;
-    const fx = 20 + R + 4, fy0 = this.port ? 216 : H - 26 - R;
+    const fx = 20 + R + 4, fy0 = this.port ? 272 + this.T0 : H - 26 - R;
     const fnt = font(17, 700);
     measureCtx.font = fnt;
     const maxW = Math.min(440, this.W - 160);
@@ -737,13 +753,162 @@ export class HudView {
     this.stickKnob.position.set(d > 0 ? st.ox + (dx / d) * m : st.ox, d > 0 ? st.oy + (dy / d) * m : st.oy);
   }
 
+  // ---- 必殺技「おやすみの流れ星」：ボタン・判定リング・かさね --------------------------------------
+  buildSpecial(add) {
+    const B = this.LY.special, vr = B.vr, S = vr * 2 + 40;
+    const C2 = (this.spC = add(new PIXI.Container({ label: 'special' })));
+    C2.position.set(B.x, B.y);
+    this.spGlow = C2.addChild(new PIXI.Sprite(this.bake(`spGlow|${vr}`, S, S, (g) => {
+      g.translate(S / 2, S / 2);
+      const gr = g.createRadialGradient(0, 0, vr * 0.6, 0, 0, S / 2);
+      gr.addColorStop(0, 'rgba(255,233,168,0.8)'); gr.addColorStop(1, 'rgba(255,233,168,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(0, 0, S / 2, 0, TAU); g.fill();
+    })));
+    this.spGlow.anchor.set(0.5);
+    this.spBase = C2.addChild(new PIXI.Sprite(this.bake(`spBase|${vr}`, S, S, (g) => {
+      g.translate(S / 2, S / 2);
+      g.fillStyle = 'rgba(28,22,64,0.72)'; g.beginPath(); g.arc(0, 0, vr, 0, TAU); g.fill();
+      g.strokeStyle = 'rgba(214,200,255,0.45)'; g.lineWidth = 1.5; g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.12)'; g.lineWidth = vr * 0.16; g.beginPath(); g.arc(0, 0, vr * 0.86, 0, TAU); g.stroke();
+    })));
+    this.spBase.anchor.set(0.5);
+    this.spArc = C2.addChild(new PIXI.Graphics()); this.spQ = -1;
+    const star = (key, ready) => {
+      const s = C2.addChild(new PIXI.Sprite(this.bake(`spStar|${key}|${vr}`, vr * 2, vr * 2, (g) => {
+        g.translate(vr, vr * 0.92);
+        if (ready) { g.shadowColor = '#fff1b8'; g.shadowBlur = this.blur(12); }
+        softStar(g, 0, 0, vr * 0.42, ready ? '#fff6d8' : 'rgba(203,184,240,0.55)', ready ? '#ffffff' : null, 1.5);
+        g.shadowBlur = 0;
+        g.strokeStyle = ready ? 'rgba(255,233,168,0.9)' : 'rgba(203,184,240,0.4)'; g.lineWidth = 2; g.lineCap = 'round';
+        g.beginPath(); g.moveTo(-vr * 0.62, -vr * 0.5); g.lineTo(-vr * 0.3, -vr * 0.24); g.moveTo(-vr * 0.5, -vr * 0.7); g.lineTo(-vr * 0.24, -vr * 0.42); g.stroke();
+        g.font = font(Math.max(9, vr * 0.27), 900); g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.fillStyle = ready ? '#fff6d8' : 'rgba(214,200,255,0.75)';
+        g.fillText('流れ星', 0, vr * 0.62);
+      })));
+      s.anchor.set(0.5, 0.46);
+      return s;
+    };
+    this.spOff = star('off', false); this.spOn = star('on', true);
+    // 判定リング（ワールド上）と画面全体のうす暗がり
+    this.spDim = add(new PIXI.Sprite(PIXI.Texture.WHITE));
+    this.spDim.tint = 0x0b0a1f; this.spDim.width = this.W; this.spDim.height = this.H;
+    this.spRing = add(new PIXI.Graphics());
+    this.spHint = add(this.textSprite('spHint', '3つめの 鈴で タップ！', font(18, 900), '#fff6d8', { align: 'center', stroke: 'rgba(60,40,120,0.9)', lw: 6 }));
+    { const sp = this.LY.special; this.spHint.position.set(this.W / 2, sp.y - sp.vr - (this.port ? 30 : 70)); }
+    // かさね（強敵・ボスのそば）
+    this.stkC = add(new PIXI.Container({ label: 'stack' }));
+    this.stkLbl = this.stkC.addChild(this.textSprite('stk', 'かさね', font(13, 900), '#ffe0f0', { align: 'right', stroke: 'rgba(90,40,90,0.9)', lw: 4 }));
+    this.stkTxt = this.stkC.addChild(this.num(this.fNum, 20, 'left'));
+    this.stkTxt.tint = 0xffe0f0;
+  }
+  syncSpecial(game) {
+    const S = game.special, C2 = this.spC, B = this.LY.special;
+    const playing = game.state === 'playing';
+    C2.visible = !!S && playing && !game.battle?.cleared;
+    const A = S?.active;
+    this.spDim.visible = this.spRing.visible = this.spHint.visible = !!A && playing;
+    if (S && C2.visible) {
+      const k = clamp(S.gauge / GAUGE_MAX, 0, 1), ready = k >= 1;
+      const fail = S.failT > 0 ? S.failT / 0.45 : 0;
+      C2.position.set(B.x + (fail ? Math.sin(this.t * 70) * 4 * fail : 0), B.y);
+      const held = input.holdZone === 'special';
+      C2.scale.set(held ? 0.92 : ready ? 1 + 0.04 * Math.sin(this.t * 5) : 1);
+      this.spOn.visible = ready; this.spOff.visible = !ready;
+      this.spGlow.visible = ready;
+      if (ready) this.spGlow.alpha = 0.55 + 0.35 * Math.sin(this.t * 4);
+      const q = Math.round(k * 120);
+      if (q !== this.spQ) {
+        this.spQ = q;
+        const vr = B.vr;
+        this.spArc.clear();
+        if (k > 0) this.spArc.arc(0, 0, vr * 0.86, -Math.PI / 2, -Math.PI / 2 + TAU * k).stroke({ width: vr * 0.16, color: ready ? 0xffe9a8 : 0xcbb8f0, cap: 'round' });
+      }
+      C2.alpha = A ? 0.35 : 1;
+    }
+    if (!A || !playing) return;
+    this.spDim.alpha = 0.28;
+    const G = this.spRing.clear();
+    const at = A.t;
+    for (const r of A.rings) {
+      const e = r.e && !r.e.dead ? r.e : null;
+      const wp = game.worldToScreen(e ? e.x : r.x, e ? e.y : r.y);
+      const rs = ringState(A, r);
+      // 目標のふち
+      G.circle(wp.x, wp.y, r.r + 4).stroke({ width: 2, color: 0xfff6d8, alpha: 0.8 });
+      if (rs.shown) {
+        G.circle(wp.x, wp.y, rs.radius).stroke({ width: 4, color: 0xffe9a8, alpha: 0.5 + 0.5 * rs.k });
+        // 鈴：3 つ（鳴ったものが光る）
+        for (let i = 0; i < 3; i++) {
+          const rung = at >= r.t0 + RING_T - BELL_GAP * (2 - i);
+          const bx = wp.x + (i - 1) * 22, by = wp.y - r.r - 30;
+          G.circle(bx, by, rung ? 6 : 4).fill({ color: rung ? 0xfff1b8 : 0x6b5aa8, alpha: rung ? 1 : 0.7 });
+        }
+      }
+      // 流れ星が落ちる
+      if (r.grade && !r.done) {
+        const f = clamp((at - r.judgeT) / FALL_T, 0, 1);
+        const sx = wp.x + 160, sy = wp.y - 420;
+        const hx = sx + (wp.x - sx) * f, hy = sy + (wp.y - sy) * f;
+        G.moveTo(sx + (hx - sx) * 0.4, sy + (hy - sy) * 0.4).lineTo(hx, hy).stroke({ width: 6, color: GRADES[r.grade].color === '#fff1b8' ? 0xfff1b8 : 0xe8dcff, cap: 'round' });
+        G.circle(hx, hy, 9).fill(0xffffff);
+      }
+    }
+    this.spHint.alpha = A.rings.every((r) => r.grade) ? 0 : 0.9;
+  }
+  syncStack(game) {
+    const p = game.player, C2 = this.stkC;
+    const st = p && game.state === 'playing' && !game.special?.active ? stackState(p, game) : null;
+    const on = st && st.n > 0 && st.target && !st.target.dead;
+    C2.visible = !!on;
+    if (!on) return;
+    const e = st.target, sp = game.worldToScreen(e.x, e.y);
+    C2.position.set(sp.x + e.r * 0.7, sp.y - e.r - 14);
+    this.setNum(this.stkTxt, `×${st.n}`, 4, 0);
+    const full = st.n >= stackCap(p.stats);
+    this.stkTxt.tint = full ? 0xffe9a8 : 0xffe0f0;
+    C2.scale.set(1 + clamp(0.35 - ((game.time ?? 0) - st.t), 0, 0.35));
+  }
+
+  // ---- 親指の下の危険（指のまわりに隠れた敵弾・悪夢を、指の上に小さな印で） ----------------------
+  buildMarkers(add) {
+    this.mkG = add(new PIXI.Graphics());
+  }
+  syncMarkers(game) {
+    const G = this.mkG.clear();
+    this.syncStack(game);
+    const st = input.stick;
+    if (game.state !== 'playing' || !st.active || game.special?.active) return;
+    const k = this.LY.k;
+    const zr = 56 * k, zx = st.x, zy = st.y + 20 * k;   // 親指と、その下（手のひら側）
+    const hits = [];
+    const look = (x, y, big) => {
+      const s = game.worldToScreen(x, y);
+      const dx = s.x - zx, dy = s.y - zy;
+      if (dx * dx + dy * dy < zr * zr || (dy > 0 && Math.abs(dx) < zr * 0.8 && s.y < this.H)) hits.push([s.x, s.y, big]);
+    };
+    for (const b of game.enemyBullets) if (!b.dead) look(b.x, b.y, false);
+    for (const e of game.enemies) if (!e.dead) look(e.x, e.y, e.isBoss || e.elite);
+    if (!hits.length) return;
+    const pulse = 0.6 + 0.4 * Math.sin(this.t * 10);
+    let n = 0;
+    for (const [x, y, big] of hits) {
+      if (n++ > 8) break;
+      const a = Math.atan2(y - st.y, x - st.x);
+      const mx = st.x + Math.cos(a) * (zr + 16 * k), my = Math.min(st.y - 30 * k, st.y + Math.sin(a) * (zr + 16 * k));
+      const sz = (big ? 9 : 6) * k;
+      G.poly([mx + Math.cos(a) * sz, my + Math.sin(a) * sz, mx + Math.cos(a + 2.4) * sz, my + Math.sin(a + 2.4) * sz, mx + Math.cos(a - 2.4) * sz, my + Math.sin(a - 2.4) * sz])
+        .fill({ color: 0xff3355, alpha: pulse }).stroke({ width: 1.5, color: 0x14040e, alpha: 0.8 });
+    }
+  }
+
   // ---- 毎フレーム ------------------------------------------------------------------------
   sync(game) {
     const ui = game.ui, p = game.player;
     if (!ui || !p) { if (this.root) this.root.visible = false; return; }
     this.px = this.R.px || 1;
     this.clockLabel = game.battle ? 'のこり' : '夜明けまで';
-    const key = `${ui.W}|${ui.H}|${this.px}|${!!ui.pauseButtonRect()}|${this.clockLabel}`;
+    const LY = hudLayout(game);
+    const key = `${ui.W}|${ui.H}|${this.px}|${LY.left}|${LY.top}|${LY.special.y}|${this.clockLabel}`;
     if (key !== this.key) { this.key = key; this.bannerFor = null; this.rebuild(game); }
     this.root.visible = game.state === 'playing' || game.state === 'levelup' || game.state === 'paused';
     if (!this.root.visible) return;
@@ -770,7 +935,9 @@ export class HudView {
       const t = 3.2 - ui.bossBanner;
       this.bannerS.alpha = clamp(t / 0.4, 0, 1) * clamp(ui.bossBanner / 0.6, 0, 1);
     }
-    if (this.pauseS) this.pauseS.visible = game.state === 'playing';
+    if (this.pauseS) { this.pauseS.visible = game.state === 'playing' && !game.special?.active; this.pauseS.alpha = input.holdZone === 'pause' ? 0.6 : 1; }
+    this.syncSpecial(game);
+    this.syncMarkers(game);
     this.syncBubble(game, ui);
     this.syncCut(game, ui);
     this.syncStick();

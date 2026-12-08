@@ -389,15 +389,16 @@ export class FX {
     L.length = 0;
     const p = game.player;
     if (p) {
-      const lr = p.lightRadius;
-      L.push(p.x, p.y, (typeof lr === 'number' && isFinite(lr) && lr > 0 ? lr : 250) * 1.05);
+      const lr = p.lightRadius, r = (typeof lr === 'number' && isFinite(lr) && lr > 0 ? lr : 250) * 1.05;
+      L.push(p.x, p.y, r, r * (p.lightYK || 1));   // 縦長の画面では縦に長い楕円
     }
     const m = this._moonPos(game);
-    L.push(m.x + cam.x - W / 2, m.y + cam.y - H / 2, m.r * 3.2);
+    const mr = m.r * 3.2;
+    L.push(m.x + cam.x - W / 2, m.y + cam.y - H / 2, mr, mr);
     const nl = this.q.cutLights, ls = this.lights;
     for (let i = Math.max(0, ls.length - nl); i < ls.length; i++) {
-      const o = ls[i];
-      L.push(o.x, o.y, o.r * (0.7 + 0.3 * o.life / o.max));
+      const o = ls[i], r = o.r * (0.7 + 0.3 * o.life / o.max);
+      L.push(o.x, o.y, r, r);
     }
   }
   /** False when (x,y) with radius pad lies entirely under the full darkness, so things drawn there
@@ -406,9 +407,9 @@ export class FX {
   isLit(x, y, pad = 0) {
     const L = this._lit;
     if (!L || !L.length) return true;
-    for (let i = 0; i < L.length; i += 3) {
-      const dx = x - L[i], dy = y - L[i + 1], r = L[i + 2] + pad;
-      if (dx * dx + dy * dy < r * r) return true;
+    for (let i = 0; i < L.length; i += 4) {
+      const dx = (x - L[i]) / (L[i + 2] + pad), dy = (y - L[i + 1]) / (L[i + 3] + pad);
+      if (dx * dx + dy * dy < 1) return true;
     }
     return false;
   }

@@ -7,14 +7,24 @@ import { AudioManager } from './audio.js';
 import { UI } from './ui.js';
 import { dropFromEnemy } from './pickups.js';
 import { onKill } from './weapons.js';
-import { rollUpgrades, applyUpgrade, getUpgrade } from './upgrades.js';
-import { loadSave, recordRun, setMutedSetting, saveRunData, loadRunData, clearRunData } from './save.js';
+import { rollUpgrades, applyUpgrade, getUpgrade, heldWeapons } from './upgrades.js';
+import { loadSave, recordRun, setMutedSetting, setSetting, saveRunData, loadRunData, clearRunData, bumpHint } from './save.js';
+import { newSpecial, requestSpecial, updateSpecial, startSpecial } from './special.js';
+import { cameraOffsetY, hudLayout } from './view.js';
 import * as R from './run.js';
 
 export const BOSS_TIME = 300; // world-seconds until the boss appears
 export const MIN_TIME_SCALE = 0.04;
 const COMBO_WINDOW = 2.0; // world-seconds
+const COMBO_CAP = 0.5;    // コンボの XP 倍率の上限（+50%）
 const XP_NEED_MUL = 1.6;  // 1 戦が短いので、レベルアップが続きすぎないように
+export const XP_FLOOR = 0.15;   // 深い階は悪夢が多いぶん、XP は ×1/(1 + XP_FLOOR × 階)：どの階でもレベルアップの回数がだいたいそろう
+/** 戦闘のはじめに すぐ選べるレベルアップ（わざは戦闘ごとに 0 から。深い階・強敵・ボスは組み立てる時間がないので） */
+export const HEADSTART = { battle: (f) => Math.min(3, Math.floor(f / 3)), elite: (f) => 2 + Math.floor(f / 4), boss: () => 3 };
+/** レベルアップの引き直し「ねがえり」の回数 */
+export const REROLLS = { battle: 1, elite: 2, boss: 2 };
+const LEVELUP_WAIT = 0.6;   // 指を離すのを待つ最大（実時間秒）。それを過ぎたら離していなくても開く
+const LEVELUP_LOCK = 0.35;  // レベルアップ画面が出てから / 引き直してから 入力を受けない時間
 
 export class Game {
   /** canvas = HUD・メニュー用の透明な 2D キャンバス（いちばん上、入力もここ）。
@@ -35,6 +45,7 @@ export class Game {
     this.mouseWorld = { x: 0, y: 0 };
     this.realTime = 0;
     this.timeScale = 1;
+    this.settings = this.save.settings;
     this.resetWorld();
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -77,7 +88,13 @@ export class Game {
     this.upgradeLevels = {};
     this.permLevels = {};
     this.levelUpQueue = 0;
-    this.camera.x = 0; this.camera.y = 0;
+    this.levelUpWait = 0;
+    this.levelUpLock = 0;
+    this.levelUpChain = 0;   // 続けて開いたレベルアップの何枚目か（表示用）
+    this.rerolls = REROLLS[battle?.kind] ?? 1;
+    this.special = newSpecial();
+    this.assisted = 0;
+    this.camera.x = 0; this.camera.y = cameraOffsetY(this);
   }
 
   /** 必要 XP。1 戦（約 1 分）で 6〜9 回ほどレベルアップする目安 */
@@ -114,7 +131,10 @@ export class Game {
     this.resetWorld();
     this.audio.init();
     this.audio.play('select');
-    if (r.pending) { this.state = r.pending.kind === 'pickOwned' ? 'rest' : 'reward'; return; }
+    if (r.pending) {
+      if (r.pending.kind === 'reward' && !r.pending.offers?.length) { const o = R.rollPerm(r, 3, { rare: r.pending.rare }); r.pending.offers = o.map((u) => u.id); r.pending.pin = o.pin; }
+      this.state = r.pending.kind === 'pickOwned' ? 'rest' : 'reward'; return;
+    }
     if (r.cur !== null) { this.enterNode(r.cur, true); return; }
     this.state = 'map';
   }
@@ -170,6 +190,9 @@ export class Game {
     p.maxDashCharges = Math.max(1, Math.round(p.stats.maxDashCharges)); p.dashCharges = p.maxDashCharges;
     p.light = Math.min(p.maxLight, Math.max(1, run.light));
     cfg.startLight = p.light;
+    this.xpMul = 1 / (1 + XP_FLOOR * (cfg.floor ?? 0));
+    this.levelUpQueue = HEADSTART[cfg.kind]?.(cfg.floor ?? 0) ?? 0;
+    this.camera.x = p.x; this.camera.y = p.y + cameraOffsetY(this);
     this.state = 'playing';
     this.ui.onBattleStart?.(cfg);
     this.audio.startMusic();
@@ -202,6 +225,9 @@ export class Game {
     if (B.kind === 'elite') st.elites++;
     st.maxCombo = Math.max(st.maxCombo, this.stats.maxCombo);
     st.maxLevel = Math.max(st.maxLevel, this.stats.level);
+    st.evolutions = (st.evolutions || 0) + Object.keys(this.upgradeLevels).filter((id) => getUpgrade(id)?.rarity === 'evolution').length;
+    R.noteWeapons(run, this.upgradeLevels);
+    if (B.kind === 'elite') R.addSheep(run, 1);
     // 星明かりは持ち越し（戦闘のあと少しだけ落ち着く）
     run.light = p.light; R.clampLight(run);
     R.healPct(run, 0.15);
@@ -213,9 +239,24 @@ export class Game {
   /** 永続ビルドの報酬（rounds 回えらぶ） */
   openReward(rounds = 1, rare = false, title = null) {
     const run = this.run;
-    run.pending = { kind: 'reward', rounds, round: 1, total: rounds, rare, title, offers: R.rollPerm(run, 3, { rare }).map((u) => u.id) };
+    const o = R.rollPerm(run, 3, { rare });
+    run.pending = { kind: 'reward', rounds, round: 1, total: rounds, rare, title, offers: o.map((u) => u.id), pin: o.pin };
     this.saveRun();
     this.state = 'reward';
+  }
+
+  /** 報酬を ひつじ 1 ぴきで引き直す（ピンの札は残る）。戻り値 true = 引き直した */
+  rerollReward() {
+    const run = this.run, P = run.pending;
+    if (this.state !== 'reward' || !P || (run.sheep ?? 0) <= 0) return false;
+    run.sheep--;
+    const o = R.rollPerm(run, 3, { rare: P.rare, reroll: true, exclude: P.offers, keep: P.pin });
+    if (!o.length) { run.sheep++; return false; }
+    P.offers = o.map((u) => u.id); P.pin = o.pin;
+    this.audio.play('sheep');
+    this.saveRun();
+    this.ui.onReroll?.('reward');
+    return true;
   }
 
   /** 報酬：i 番目を取る（replaceIndex = 枠がいっぱいのとき手放す枠）。-1 = スキップ */
@@ -230,10 +271,16 @@ export class Game {
       if (!res.ok) return res;
       this.audio.play(res.evolved ? 'combo' : 'select');
       this.ui.onPermChange?.(u, res);
-    } else this.audio.play('select');
+    } else {
+      // なにも とらない → ひつじ +1（いっぱいなら増えない）
+      const n = R.addSheep(run, 1);
+      res = { ok: true, skipped: true, sheep: n };
+      this.audio.play(n ? 'sheep' : 'select');
+    }
     if (P.round < P.total) {
       P.round++;
-      P.offers = R.rollPerm(run, 3, { rare: P.rare }).map((u) => u.id);
+      const o = R.rollPerm(run, 3, { rare: P.rare });
+      P.offers = o.map((u) => u.id); P.pin = o.pin;
       this.saveRun();
       this.ui.runUI?.onState('reward');
     } else this.completeNode();
@@ -260,24 +307,42 @@ export class Game {
     return res;
   }
   shopLeave() { if (this.state === 'shop') { this.audio.play('select'); this.completeNode(); } }
+  /** お店の品を ひつじ 1 ぴきで入れかえる（1 回の来店で 1 回だけ。売れた品はそのまま） */
+  rerollShop() {
+    const run = this.run, node = R.nodeById(run, run.cur);
+    if (this.state !== 'shop' || !node?.shop || node.shopRerolled || (run.sheep ?? 0) <= 0) return false;
+    const keep = node.shop.find((o) => o.pin && !o.sold)?.id;
+    const fresh = R.rollShop(run, { reroll: true, exclude: node.shop.map((o) => o.id), keep });
+    let j = 0;
+    node.shop = node.shop.map((o) => (o.sold || o.id === keep ? o : (fresh.filter((f) => f.id !== keep)[j++] || o)));
+    run.sheep--;
+    node.shopRerolled = true;
+    this.audio.play('sheep');
+    this.saveRun();
+    this.ui.onReroll?.('shop');
+    return true;
+  }
 
+  /** 休憩：ぐっすり眠る（星明かり 40% 回復）。どちらを選んでも ひつじ +1 */
   restHeal() {
     if (this.state !== 'rest') return;
     const h = R.healPct(this.run, 0.4);
+    const n = this.run.pending?.kind === 'pickOwned' ? 0 : R.addSheep(this.run, 1);
     this.audio.play('levelup');
-    this.ui.toast?.(`ぐっすり…　星明かり +${h}`);
+    this.ui.toast?.(`ぐっすり…　星明かり +${h}${n ? '　🐑 +1' : ''}`);
     this.completeNode();
   }
-  /** 休憩・鏡のイベント：もっている強化を 1 つ +1（しんかの準備ができていれば進化） */
+  /** 休憩・鏡のイベント：もっている おまもりを 1 つ +1 */
   restUpgrade(kind, index) {
     if (this.state !== 'rest') return null;
-    const run = this.run, s = run.slots[kind][index];
+    const run = this.run, s = run.slots.passive[index];
     if (!s) return null;
-    const ready = R.readyEvolutions(run).find((e) => e.base === s.id);
-    const u = ready || getUpgrade(s.id);
+    const u = getUpgrade(s.id);
+    const fromRest = run.pending?.kind !== 'pickOwned';
     const res = R.takeUpgrade(run, u);
     if (!res.ok) return res;
-    this.audio.play(res.evolved ? 'combo' : 'levelup');
+    if (fromRest) R.addSheep(run, 1);
+    this.audio.play('levelup');
     this.ui.onPermChange?.(u, res);
     this.completeNode();
     return res;
@@ -322,6 +387,8 @@ export class Game {
   }
 
   toggleSound() { setMutedSetting(this.audio.toggleMute()); }
+  /** 設定（持つ手・流れ星のタイミング）。保存もする */
+  setSetting(k, v) { setSetting(k, v); this.settings = this.save.settings; }
 
   worldToScreen(x, y) { return { x: x - this.camera.x + this.width / 2, y: y - this.camera.y + this.height / 2 }; }
   screenToWorld(x, y) { return { x: x + this.camera.x - this.width / 2, y: y + this.camera.y - this.height / 2 }; }
@@ -334,24 +401,50 @@ export class Game {
 
   addXp(amount) {
     const s = this.stats;
-    s.xp += amount * this.combo.mult;
+    s.xp += amount * this.combo.mult * (this.xpMul || 1);
     while (s.xp >= s.xpNext) {
       s.xp -= s.xpNext;
       s.level++;
       s.xpNext = this.xpForLevel(s.level);
       this.levelUpQueue++;
     }
-    if (this.battle?.cleared) { this.levelUpQueue = 0; return; }
-    if (this.levelUpQueue > 0 && this.state === 'playing') this.openLevelUp();
+    if (this.battle?.cleared) this.levelUpQueue = 0;
+    // 画面はすぐには開かない：指を離したとき（updatePlaying の maybeLevelUp）
   }
 
-  openLevelUp() {
+  /** レベルアップを開いてよいか：指を離している・突進していない・必殺技の最中でない（最大 LEVELUP_WAIT 待つ） */
+  maybeLevelUp(dt) {
+    if (this.levelUpQueue <= 0 || this.state !== 'playing' || this.battle?.cleared || this.special?.active) { this.levelUpWait = 0; return; }
+    this.levelUpWait += dt;
+    const held = input.stick.active || input.keys.size > 0 || input.mouse.down;
+    if ((!held && !this.player.dashing) || this.levelUpWait >= LEVELUP_WAIT) this.openLevelUp();
+  }
+
+  openLevelUp(chained = false) {
     this.levelUpQueue--;
+    this.levelUpWait = 0;
     this.pendingUpgrades = rollUpgrades(this, 3);
     if (this.pendingUpgrades.length === 0) { this.levelUpQueue = 0; return; }
+    this.levelUpChain = chained ? this.levelUpChain + 1 : 1;
+    this.levelUpLock = chained ? LEVELUP_LOCK * 0.6 : LEVELUP_LOCK;
     this.state = 'levelup';
-    this.audio.play('levelup');
+    this.audio.play(this.pendingUpgrades[0]?.rarity === 'evolution' ? 'combo' : 'levelup');
     this.fx.flash('#ffe9a8', 0.3);
+    this.ui.onLevelUpOpen?.(this.pendingUpgrades);
+  }
+
+  /** ねがえり：レベルアップの候補を引き直す（ピンの札は残す） */
+  rerollLevelUp() {
+    if (this.state !== 'levelup' || this.rerolls <= 0) return false;
+    const cur = this.pendingUpgrades;
+    const next = rollUpgrades(this, 3, { reroll: true, exclude: cur.map((u) => u.id), keep: cur.pin });
+    if (!next.length) return false;
+    this.rerolls--;
+    this.pendingUpgrades = next;
+    this.levelUpLock = LEVELUP_LOCK;
+    this.audio.play('sheep');
+    this.ui.onReroll?.('levelup');
+    return true;
   }
 
   chooseUpgrade(index) {
@@ -359,18 +452,27 @@ export class Game {
     const up = this.pendingUpgrades[index];
     if (!up) return;
     applyUpgrade(this, up);
-    this.audio.play('select');
     this.pendingUpgrades = [];
     this.state = 'playing';
-    if (this.levelUpQueue > 0) this.openLevelUp();
+    if (up.rarity === 'evolution') {
+      this.audio.play('combo');
+      this.fx.flash('#ffd98a', 0.5);
+      this.fx.shatter(this.player.x, this.player.y, 2);
+      this.player.awakeTimer = 1.4;
+      this.ui.cutIn?.('awake', `しんか！『${up.name}』`);
+    } else this.audio.play('select');
+    if (this.levelUpQueue > 0) this.openLevelUp(true);
   }
+
+  /** 必殺技（ボタン・E・右クリック・ボット） */
+  useSpecial() { return requestSpecial(this); }
 
   onEnemyKilled(enemy, source = 'dash') {
     this.stats.kills++;
     const c = this.combo;
     c.count++;
     c.timer = COMBO_WINDOW;
-    c.mult = 1 + Math.min(2, Math.floor(c.count / 10) * 0.1);
+    c.mult = 1 + Math.min(COMBO_CAP, Math.floor(c.count / 10) * 0.1);
     if (c.count > this.stats.maxCombo) this.stats.maxCombo = c.count;
     if (c.count > 0 && c.count % 25 === 0) {
       // big combo moment: slow-mo + shatter
@@ -447,11 +549,17 @@ export class Game {
       case 'gallery':
         if (this.ui.galleryAction(input) === 'back') { this.state = 'title'; this.audio.play('select'); }
         break;
-      case 'playing':
-        if (input.wasPressed('KeyP', 'Escape')) { this.state = 'paused'; break; }
-        if (m.clicked && this.ui.hitPauseButton?.(m.x, m.y)) { m.clicked = false; this.state = 'paused'; break; }
+      case 'playing': {
+        const L = hudLayout(this);
+        input.zones = [L.special, L.pause];
+        if (input.wasPressed('KeyP', 'Escape') || input.buttonTaps.includes('pause')) { this.state = 'paused'; break; }
+        if (input.buttonTaps.includes('special') || input.wasPressed('KeyE', 'MouseRight')) {
+          const r = this.useSpecial();
+          if (r === 'fired') input.presses.length = 0;   // 撃った押下は判定に数えない
+        }
         this.updatePlaying(dt);
         break;
+      }
       case 'paused': {
         const act = this.ui.pauseAction(input); // 'resume' | 'title' | null
         if (act === 'resume') this.state = 'playing';
@@ -462,9 +570,12 @@ export class Game {
         this.ui.runAction(input);
         break;
       case 'levelup':
+        this.levelUpLock = Math.max(0, this.levelUpLock - dt);
+        if (this.levelUpLock > 0) break;   // 出たばかり・引き直したばかりは押せない（突進の連打で誤選択しない）
         if (input.wasPressed('Digit1', 'Numpad1')) this.chooseUpgrade(0);
         else if (input.wasPressed('Digit2', 'Numpad2')) this.chooseUpgrade(1);
         else if (input.wasPressed('Digit3', 'Numpad3')) this.chooseUpgrade(2);
+        else if (input.wasPressed('KeyR')) this.rerollLevelUp();
         else if (m.clicked) this.ui.handleClick(m.x, m.y);
         break;
       case 'gameover':
@@ -477,7 +588,8 @@ export class Game {
         }
         break;
     }
-    const fxScale = this.state === 'playing' ? Math.max(this.timeScale, 0.08) : 0.25;
+    if (this.state !== 'playing') { input.zones = []; input.holdZone = null; }
+    const fxScale = this.state === 'playing' ? (this.special?.active ? 0.5 : Math.max(this.timeScale, 0.08)) : 0.25;
     this.fx.update(dt * fxScale, dt);
     this.ui.update(dt);
   }
@@ -485,6 +597,28 @@ export class Game {
   updatePlaying(dt) {
     this.audio.setIntensity?.(Math.min(1, (this.combo?.count || 0) / 150));
     const p = this.player;
+    const S = this.special;
+    // 必殺技の最中：世界は完全に止まる（ネムも動かない）。判定リングだけが進む
+    if (!S?.active) this._spWall = null;
+    if (S?.active) {
+      const now = performance.now();
+      // 判定は押した時刻（実時間）で見るので、リングも実時間で進める：重いフレーム（dt の上限 0.05 で切られる）でもずれない
+      const wall = this._spWall != null ? (now - this._spWall) / 1000 : dt;
+      this._spWall = now;
+      updateSpecial(this, Math.max(dt, Math.min(0.25, wall)), input.presses.map((t) => Math.max(0, (now - t) / 1000)));
+      input.swipes.length = 0;
+      this.timeScale = 0; this.worldDt = 0;
+      this.audio.setTimeScale?.(0.04);
+      compact(this.enemies); compact(this.bullets); compact(this.enemyBullets); compact(this.pickups);
+      this.updateBattle(dt);
+      return;
+    }
+    if (S) { if (S.readyT >= 0) S.readyT += dt; S.failT = Math.max(0, S.failT - dt); }
+    if (S?.queued && !p.dashing) startSpecial(this);
+    if (input.slowFlicks > 0 && this.save.hints.slowFlick < 3) {
+      bumpHint('slowFlick');
+      this.ui.toast?.('もっと すばやく はじくと 突進するよ');
+    }
     p.update(dt, this); // real dt; player reads this.timeScale for world-time things
 
     // ---- time control: time flows only while the player moves ----
@@ -501,9 +635,9 @@ export class Game {
 
     if (this.combo.count > 0) { this.combo.timer -= wdt; if (this.combo.timer <= 0) this.endCombo(); }
 
-    // camera follows player smoothly
+    // camera follows player smoothly（縦長ではネムが画面の高さ 45% に来るよう、少し下を見る）
     this.camera.x += (p.x - this.camera.x) * Math.min(1, dt * 8);
-    this.camera.y += (p.y - this.camera.y) * Math.min(1, dt * 8);
+    this.camera.y += (p.y + cameraOffsetY(this) - this.camera.y) * Math.min(1, dt * 8);
 
     this.director.update(wdt, this);
     for (const e of this.enemies) e.update(wdt, this);
@@ -514,6 +648,7 @@ export class Game {
     this.resolveCollisions();
     this.cullFar();
     this.updateBattle(dt);
+    this.maybeLevelUp(dt);
 
     compact(this.enemies); compact(this.bullets); compact(this.enemyBullets); compact(this.pickups);
 

@@ -281,17 +281,18 @@ export class LightingView {
     // ---- 暗闇の層 ----
     const C = this.cuts;
     C.begin();
-    let R = 250, ps = [W / 2, H / 2];
+    let R = 250, ps = [W / 2, H / 2], RY = 1;
     if (p) {
       const lr = p.lightRadius;
       R = typeof lr === 'number' && isFinite(lr) && lr > 0 ? lr : 250;
+      RY = p.lightYK || 1;   // 縦長の画面では縦に長い楕円
       ps = toS(p.x, p.y);
       ps[0] += sh.x; ps[1] += sh.y;
     }
     const breath = 1 + 0.035 * Math.sin(rt * 1.4) + 0.012 * Math.sin(rt * 3.9 + 1.3);
     const Rb = R * breath;
-    const cut = (x, y, r, a) => { if (r > 0 && a > 0) C.put(T.cut, x, y, (r * 2) / 128, (r * 2) / 128, 0, packColor(0xffffff, Math.min(1, a))); };
-    cut(ps[0], ps[1], Rb, 1);
+    const cut = (x, y, r, a, ky = 1) => { if (r > 0 && a > 0) C.put(T.cut, x, y, (r * 2) / 128, (r * 2 * ky) / 128, 0, packColor(0xffffff, Math.min(1, a))); };
+    cut(ps[0], ps[1], Rb, 1, RY);
     const m = moonPos(game);
     cut(m.x, m.y, m.r * 3.2, 0.55);
     const nl = q.cutLights;

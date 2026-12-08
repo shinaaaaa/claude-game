@@ -2,16 +2,19 @@
 // 描画は src/runui.js、ゲームの状態遷移は src/game.js。ここは描画に依存しない（tests/balance.mjs が直接さわる）。
 //
 // 一夜 = FLOORS 階のマップ（LANES 本の道が枝分かれ・合流）＋ 最後にボス。1 戦 ≒ 1 分。
-// 強化は二層：
-//   - 戦闘中のレベルアップ = その戦闘だけの一時強化（game.upgradeLevels に重ねる）
-//   - 永続ビルド = 戦闘後の報酬・お店・休憩・イベントで育つ。わざ 6 枠＋おまもり 6 枠
-// 進化：わざを最大 ＋ 相方のおまもりを所持 → 報酬・休憩で「しんか」を選べる（わざの枠がそのまま進化する）。
-import { UPGRADES, getUpgrade, EVO_OF, kindOf, weightedPick, RARITY } from './upgrades.js';
+// 強化は二層（2026-12-08 改訂）：
+//   - わざ = 戦闘中のレベルアップだけで手に入り、戦闘ごとに 0 から（game.upgradeLevels）。枠 SLOTS.weapon
+//   - おまもり = 戦闘後の報酬・お店・休憩・イベントで手に入り、一夜のあいだ残る（run.slots.passive）。枠 SLOTS.passive
+// 進化：戦闘の中で、わざを最大 ＋ 相方のおまもりを所持 → 次のレベルアップの先頭に「しんか」。
+// 引き直し：レベルアップ「ねがえり」（1 戦 1 回、強敵・ボス 2 回）、報酬・お店「ひつじ」（run.sheep）。
+import { UPGRADES, getUpgrade, EVO_OF, EVO_PARTNER_OF, kindOf, weightedPick, RARITY, SLOTS } from './upgrades.js';
 import { ELITE_IDS } from './enemies.js';
 
 export const FLOORS = 10;          // ふつうの階（0..FLOORS-1）。その上がボス
 export const LANES = 4;
-export const SLOT_MAX = 6;         // わざ・おまもり それぞれの枠
+export { SLOTS };                  // 所持枠の数（わざ・おまもり）はここ 1 か所：src/upgrades.js の SLOTS
+export const SLOT_MAX = SLOTS.passive;   // おまもりの枠（ランの所持枠）
+export const SHEEP_START = 1, SHEEP_MAX = 3;   // ひつじ（報酬・お店の引き直し券）：一夜のはじめ・上限
 export const BATTLE_TIME = 60;     // ふつうの戦闘：この世界秒を生きのびればクリア
 export const BASE_LIGHT = 100;
 
@@ -34,9 +37,9 @@ export const CURSES = {
 
 // ---- 難易度（階の深さ）----------------------------------------------------------
 /** 階 f のふつうの戦闘の「実効時間」の下駄（enemies.js の時間曲線に足す） */
-export const floorBase = (f) => f * 26;
+export const floorBase = (f) => f * 24;
 export const ELITE_HP_MUL = (f) => 1 + f * 0.16;
-export const BOSS_HP = 22000;
+export const BOSS_HP = 34000;
 
 // ---- 乱数（マップは種から作り直せるように） -------------------------------------
 export function mulberry32(seed) {
@@ -131,13 +134,15 @@ export function generateMap(seed) {
 export function newRun(seed = (Math.random() * 2 ** 31) | 0) {
   const map = generateMap(seed);
   return {
-    v: 1,
+    v: 2,
     seed,
     map,
     at: null,             // 最後に終えたマスの id（null = まだ出発前）
     path: [],             // 通ったマス
     cur: null,            // いま中にいるマス（中断から戻ったら入り直す）
-    slots: { weapon: [], passive: [] },   // [{id, lv, evo?}]
+    slots: { weapon: [], passive: [] },   // passive = おまもり [{id, lv}]（weapon は使わない：わざは戦闘ごと）
+    sheep: SHEEP_START,   // ひつじ（報酬・お店の引き直し券）
+    weaponUse: {},        // わざをどれだけ育ててきたか（報酬の「しんかへの道」の札を選ぶのに使う）
     light: BASE_LIGHT,    // 星明かり（戦闘をまたいで持ち越す）
     maxBonus: 0,          // 星明かりの最大の加減（お店の代価・イベント）
     curses: [],           // [{id, n}]
@@ -157,80 +162,58 @@ export function choices(run) {
 }
 export const floorOf = (run) => (run.at === null ? -1 : nodeById(run, run.at)?.f ?? -1);
 
-// ---- 永続ビルド ---------------------------------------------------------------------
+// ---- 永続ビルド（おまもり） -------------------------------------------------------------
 export function permLevels(run) {
   const o = {};
-  for (const k of ['weapon', 'passive']) for (const s of run.slots[k]) { o[s.id] = s.lv; if (s.evo) o[s.evo] = 1; }
+  for (const s of run.slots.passive) o[s.id] = s.lv;
   return o;
 }
 export const ownedLevel = (run, id) => permLevels(run)[id] || 0;
-export const slotOf = (run, id) => run.slots.weapon.find((s) => s.id === id) || run.slots.passive.find((s) => s.id === id) || null;
+export const slotOf = (run, id) => run.slots.passive.find((s) => s.id === id) || null;
+/** 互換：ランの所持枠に進化はない（進化は戦闘の中） */
+export function readyEvolutions() { return []; }
 
-/** しんかの準備ができたわざ（最大・相方所持・まだ進化していない） */
-export function readyEvolutions(run) {
-  const out = [];
-  for (const s of run.slots.weapon) {
-    const evo = EVO_OF[s.id];
-    if (!evo || s.evo) continue;
-    if (s.lv >= getUpgrade(s.id).maxLevel && slotOf(run, evo.partner)) out.push(evo);
-  }
-  return out;
-}
-
-/** 強化 u を永続ビルドに 1 段階入れられるか：'up'（レベルアップ）| 'new'（空き枠へ）| 'full'（入れかえが必要）| 'max' | 'evo' */
+/** おまもり u を入れられるか：'up'（レベルアップ）| 'new'（空き枠へ）| 'full'（入れかえが必要）| 'max' */
 export function canTake(run, u) {
-  if (u.rarity === 'evolution') return readyEvolutions(run).includes(u) ? 'evo' : 'max';
+  if (!u || kindOf(u) !== 'passive' || u.rarity === 'evolution') return 'max';
   const s = slotOf(run, u.id);
   if (s) return s.lv >= u.maxLevel ? 'max' : 'up';
-  return run.slots[kindOf(u)].length < SLOT_MAX ? 'new' : 'full';
+  return run.slots.passive.length < SLOTS.passive ? 'new' : 'full';
 }
 
 /**
- * 強化を永続ビルドへ。replaceIndex = 枠がいっぱいのとき手放す枠の番号。
- * 戻り値 {ok, evolved?, newlyReady:[evo]}（newlyReady = この取得で しんか できるようになったもの）
+ * おまもりを永続ビルドへ。replaceIndex = 枠がいっぱいのとき手放す枠の番号。
+ * 戻り値 {ok, evoFor:[evo]}（evoFor = このおまもりが相方になる進化）
  */
 export function takeUpgrade(run, u, replaceIndex = -1) {
-  const before = readyEvolutions(run).map((e) => e.id);
-  const kind = kindOf(u);
   const r = canTake(run, u);
-  let evolved = null;
-  if (r === 'evo') {
-    const s = run.slots.weapon.find((x) => x.id === u.base);
-    s.evo = u.id; evolved = u;
-  } else if (r === 'up') slotOf(run, u.id).lv++;
-  else if (r === 'new') run.slots[kind].push({ id: u.id, lv: 1 });
+  if (r === 'up') slotOf(run, u.id).lv++;
+  else if (r === 'new') run.slots.passive.push({ id: u.id, lv: 1 });
   else if (r === 'full') {
-    if (replaceIndex < 0 || replaceIndex >= run.slots[kind].length) return { ok: false };
-    run.slots[kind].splice(replaceIndex, 1, { id: u.id, lv: 1 });
+    if (replaceIndex < 0 || replaceIndex >= run.slots.passive.length) return { ok: false };
+    run.slots.passive.splice(replaceIndex, 1, { id: u.id, lv: 1 });
   } else return { ok: false };
   // とったときの回復（星明かりのヴェール）は持ち越しの星明かりにも
   if (u.id === 'veil') run.light += 20;
-  if (u.id === 'evo_dreamland') run.light += 40;
   clampLight(run);
-  const newlyReady = readyEvolutions(run).filter((e) => !before.includes(e.id));
-  run.evoReady = readyEvolutions(run).map((e) => e.id);
-  return { ok: true, evolved, newlyReady };
+  clampSheep(run);
+  return { ok: true, evoFor: r === 'up' ? [] : (EVO_PARTNER_OF[u.id] || []) };
 }
 
 /** 枠を手放す（お店の代価・入れかえ） */
 export function dropSlot(run, kind, index) {
-  run.slots[kind].splice(index, 1);
-  run.evoReady = readyEvolutions(run).map((e) => e.id);
+  run.slots[kind]?.splice(index, 1);
   clampLight(run);
+  clampSheep(run);
 }
 
-/**
- * ビルドをネムにかける（戦闘のはじめ・最大星明かりの計算）。game.upgradeLevels に永続の段階を入れる。
- * 進化はわざの最大段階のあとにかける。
- */
+/** ビルド（おまもり）をネムにかける（戦闘のはじめ）。game.upgradeLevels に永続の段階を入れる */
 export function applyBuild(run, game, applyFn) {
-  const order = [...run.slots.passive, ...run.slots.weapon];
-  for (const s of order) {
+  for (const s of run.slots.passive) {
     const u = getUpgrade(s.id);
     if (!u) continue;
     for (let i = 0; i < s.lv; i++) applyFn(game, u, true);
   }
-  for (const s of run.slots.weapon) if (s.evo) applyFn(game, getUpgrade(s.evo), true);
   game.player.maxLight += run.maxBonus;
 }
 
@@ -238,116 +221,105 @@ export function applyBuild(run, game, applyFn) {
 export function maxLightOf(run) {
   let m = BASE_LIGHT + run.maxBonus;
   for (const s of run.slots.passive) if (s.id === 'veil') m += 20 * s.lv;
-  for (const s of run.slots.weapon) if (s.evo === 'evo_dreamland') m += 40;
   return Math.max(40, m);
 }
 export function clampLight(run) { run.light = Math.max(1, Math.min(maxLightOf(run), run.light)); }
 export function healPct(run, pct) { const before = run.light; run.light += maxLightOf(run) * pct; clampLight(run); return Math.round(run.light - before); }
 
+// ---- ひつじ（報酬・お店の引き直し券） ---------------------------------------------------
+/** ひつじの上限（ひつじ数え を持っていれば +1） */
+export const sheepCap = (run) => SHEEP_MAX + (slotOf(run, 'sheep') ? 1 : 0);
+export function clampSheep(run) { run.sheep = Math.max(0, Math.min(sheepCap(run), run.sheep ?? 0)); }
+/** ひつじを n ひき足す。戻り値＝実際に増えた数（上限なら 0） */
+export function addSheep(run, n = 1) { const b = run.sheep ?? 0; run.sheep = b + n; clampSheep(run); return run.sheep - b; }
+
 // ---- しんかへの道 ------------------------------------------------------------------
-/**
- * 持っているわざごとの「しんかへの道」：left = のこり手数（わざの残り段階 ＋ 相方がなければ 1）、
- * next = 次の一歩になる強化（わざ +1、最大なら相方のおまもり。そろっていれば null）。
- */
-export function evoPaths(run) {
-  const out = [];
-  for (const s of run.slots.weapon) {
-    const evo = EVO_OF[s.id];
-    if (!evo || s.evo) continue;
-    const max = getUpgrade(s.id).maxLevel, hasP = !!slotOf(run, evo.partner);
-    out.push({ slot: s, evo, left: Math.max(0, max - s.lv) + (hasP ? 0 : 1),
-      next: s.lv < max ? getUpgrade(s.id) : hasP ? null : getUpgrade(evo.partner) });
+/** わざの使いぐせを覚える（戦闘のおわりに：そのわざの最後のレベル。進化したら +2） */
+export function noteWeapons(run, levels) {
+  const use = (run.weaponUse ||= {});
+  for (const k of Object.keys(use)) use[k] *= 0.6;   // 前の戦闘ほど薄く
+  for (const [id, lv] of Object.entries(levels || {})) {
+    const u = getUpgrade(id);
+    if (!u || u.kind !== 'weapon' || !lv) continue;
+    const base = u.rarity === 'evolution' ? u.base : id;
+    use[base] = (use[base] || 0) + (u.rarity === 'evolution' ? 2 : lv);
   }
-  return out;
 }
 /**
- * 報酬・お店に必ず 1 枚入れる「道の一歩」：いちばん進化に近い道の次の一歩（同点ならランダム）。
- * わざをまだ持っていなければ、わざ（＝どれも進化の元）を 1 枚。どちらもなければ null。
+ * 報酬・お店に必ず 1 枚入れる「しんかへの道」の札：よく使うわざの相方のおまもり（まだ持っていないもの）。
+ * まだわざを使ったことがなければ、どれかのわざの相方。どれも持っていれば null。
  */
 export function evoPathStep(run, exclude = []) {
-  // ためぎゅっ（止まって溜める）は作り直し予定：その道は保証しない（ふつうの重みでは出る）
-  const ps = evoPaths(run).filter((p) => p.next && !exclude.includes(p.next.id) && p.slot.id !== 'charge');
-  if (ps.length) {
-    const min = Math.min(...ps.map((p) => p.left));
-    const c = ps.filter((p) => p.left === min);
-    return c[Math.floor(Math.random() * c.length)].next;
-  }
-  return null;
+  const held = new Set(run.slots.passive.map((s) => s.id));
+  const use = run.weaponUse || {};
+  const ws = Object.keys(EVO_OF).filter((id) => !held.has(EVO_OF[id].partner) && !exclude.includes(EVO_OF[id].partner));
+  if (!ws.length) return null;
+  const full = run.slots.passive.length >= SLOTS.passive;
+  const scored = ws.map((id) => [id, (use[id] || 0) + Math.random() * 0.01]).sort((a, b) => b[1] - a[1]);
+  if (full && !(scored[0][1] > 1)) return null;   // 枠がいっぱいなら、よく使うわざの相方だけ
+  return getUpgrade(EVO_OF[scored[0][0]].partner);
 }
 
-// ---- 報酬・お店の候補 -------------------------------------------------------------
+// ---- 報酬・お店の候補（おまもり） ---------------------------------------------------------
 /**
- * 永続ビルドの候補 n 個。しんかの準備ができていれば必ず 1 枚目に入れる。
- * しんかへの道（evoPathStep）の一歩も必ず 1 枚入る＝狙えば一夜で進化に届く。
- * わざを持っていなければ、わざが必ず 1 枚入る。
- * opt.rare: きらきら寄り（強敵・お店）。opt.exclude: 除く id。opt.noPath: 道の一歩を保証しない。
+ * おまもりの候補 n 個。「しんかへの道」の札（evoPathStep）を必ず 1 枚入れる（pin = その id）。
+ * opt.rare: きらきら寄り（強敵・お店）。opt.exclude: 除く id。opt.noPath: 道の札を保証しない。
+ * opt.reroll: 引き直し（相方・所持の重みを平方根に、1 枚は今のビルドに無い おまもり）。opt.keep: 残す札（ピン）。
+ * 戻り値：配列（.pin = 道の札の id か null）
  */
 export function rollPerm(run, n = 3, opt = {}) {
-  const out = rollPermFree(run, n, opt);
-  if (opt.noPath) return out;
-  const fixed = out.filter((u) => u.rarity === 'evolution').length;
-  if (fixed >= n) return out;
-  const exclude = opt.exclude || [];
-  const step = evoPathStep(run, exclude);
-  const isStep = step ? (u) => u === step : run.slots.weapon.length === 0 ? (u) => kindOf(u) === 'weapon' : null;
-  if (!isStep || out.some(isStep)) return out;
-  let card = step;
-  if (!card) {
-    const lv = permLevels(run);
-    const ws = UPGRADES.filter((u) => u.rarity !== 'evolution' && kindOf(u) === 'weapon' && !lv[u.id] && !exclude.includes(u.id)
-      && u.id !== 'charge');   // ためぎゅっ（止まって溜める）は作り直し予定：保証の札にはしない
-    if (!ws.length) return out;
-    card = ws[weightedPick(ws, ws.map((u) => RARITY[u.rarity]?.weight ?? 5))];
-  }
-  // 進化の札は先頭のまま、残りのどこか 1 枚を入れかえる（足りなければ足す）
-  if (out.length < n) out.push(card);
-  else out[fixed + Math.floor(Math.random() * (n - fixed))] = card;
-  return out;
-}
-
-function rollPermFree(run, n, opt) {
+  const exclude = [...(opt.exclude || [])];
   const out = [];
-  if (!opt.noEvo) for (const evo of readyEvolutions(run)) if (out.length < n) out.push(evo);
+  let pin = null;
+  if (opt.keep) { const k = getUpgrade(opt.keep); if (k && canTake(run, k) !== 'max') { out.push(k); pin = k.id; exclude.push(k.id); } }
+  if (!pin && !opt.noPath && !opt.reroll) {
+    const step = evoPathStep(run, exclude);
+    if (step) { out.push(step); pin = step.id; exclude.push(step.id); }
+  }
   const lv = permLevels(run);
-  const pool = UPGRADES.filter((u) => u.rarity !== 'evolution' && !out.includes(u) && !(opt.exclude || []).includes(u.id)
-    && (lv[u.id] || 0) < u.maxLevel && (!opt.kind || kindOf(u) === opt.kind));
+  const pool = UPGRADES.filter((u) => kindOf(u) === 'passive' && u.rarity !== 'evolution' && !exclude.includes(u.id) && !out.includes(u)
+    && (lv[u.id] || 0) < u.maxLevel);
+  const partnerOf = (u) => (EVO_PARTNER_OF[u.id] || []).some((e) => (run.weaponUse?.[e.base] || 0) > 0);
   const weights = pool.map((u) => {
     let w = RARITY[u.rarity]?.weight ?? 5;
     if (opt.rare && u.rarity === 'rare') w *= 2;
-    const owned = lv[u.id] || 0;
-    if (owned) w *= kindOf(u) === 'weapon' ? 3 : 2.2;   // ビルドを尖らせやすく（わざは特に＝進化に届きやすく）
-    else if (run.slots[kindOf(u)].length >= SLOT_MAX) w *= 0.35;   // 枠がいっぱいの種類の新顔は控えめ
-    // 進化の相方：持っているわざの相方は出やすく
-    for (const s of run.slots.weapon) {
-      if (s.evo || EVO_OF[s.id]?.partner !== u.id) continue;
-      const base = UPGRADES.find((x) => x.id === s.id);
-      w *= s.lv >= (base?.maxLevel ?? 4) ? 7 : 2.5;   // 元が最大なら「あと1つ」で進化：ぐっと出やすく
-      break;
-    }
-    // 相方のおまもりを持っているなら、その元のわざも出やすく
-    if (kindOf(u) === 'weapon' && run.slots.passive.some((s) => EVO_OF[u.id]?.partner === s.id)) w *= 2;
-    // わざ（進化の元）は序盤ほど出やすく
-    if (kindOf(u) === 'weapon' && run.slots.weapon.length < 2) w *= 1.6;
-    return w;
+    let k = 1;
+    if (lv[u.id]) k *= 2.2;   // ビルドを尖らせやすく
+    else if (run.slots.passive.length >= SLOTS.passive) k *= 0.35;   // 枠がいっぱいなら新顔は控えめ
+    if (partnerOf(u)) k *= 2.5;   // よく使うわざの相方
+    return w * (opt.reroll ? Math.sqrt(k) : k);
   });
+  // 引き直し：1 枚は今のビルドに無い おまもり
+  if (opt.reroll && out.length < n) {
+    const fresh = pool.map((u, i) => [u, i]).filter(([u]) => !lv[u.id]);
+    if (fresh.length) {
+      const j = weightedPick(fresh, fresh.map(([, i]) => weights[i]));
+      const [u, i] = fresh[j];
+      out.push(u); pool.splice(i, 1); weights.splice(i, 1);
+    }
+  }
   while (out.length < n && pool.length) {
     const i = weightedPick(pool, weights);
     out.push(pool[i]);
     pool.splice(i, 1); weights.splice(i, 1);
   }
+  // ピンの札は先頭以外のどこかへ（毎回同じ場所にならないように）。引き直しでは位置を保つ
+  if (pin && out.length > 1 && !opt.keep) { const j = Math.floor(Math.random() * out.length); [out[0], out[j]] = [out[j], out[0]]; }
+  out.pin = pin;
   return out;
 }
 
-/** お店：お金のかわりに「とりかえっこ」。代価 cost: 'give'（もっているものを1つ手放す）| 'light'（星明かりの最大 -15）| 'curse'（呪い 2 戦） */
-export function rollShop(run) {
-  const items = rollPerm(run, 3, { rare: true, noEvo: true });
+/** お店：お金のかわりに「とりかえっこ」。代価 cost: 'give'（もっているおまもりを1つ手放す）| 'light'（星明かりの最大 -15）| 'curse'（呪い 2 戦） */
+export function rollShop(run, opt = {}) {
+  const items = rollPerm(run, 3, { rare: true, ...opt });
   const costs = shuffle(['give', 'light', 'curse'], Math.random);
   const curseIds = shuffle(Object.keys(CURSES), Math.random);
-  return items.map((u, i) => {
+  const list = items.map((u, i) => {
     let cost = costs[i];
-    if (cost === 'give' && run.slots.weapon.length + run.slots.passive.length === 0) cost = 'light';
-    return { id: u.id, cost, curse: cost === 'curse' ? curseIds[i] : null, sold: false };
+    if (cost === 'give' && run.slots.passive.length === 0) cost = 'light';
+    return { id: u.id, cost, curse: cost === 'curse' ? curseIds[i] : null, sold: false, pin: u.id === items.pin };
   });
+  return list;
 }
 export const SHOP_LIGHT_COST = 15;
 
@@ -395,11 +367,11 @@ export function tickCurses(run) {
 // どれも小さな夢の一場面。物語・設定の種明かしはしない。選択肢はすべて損得の取引。
 // effect(run, api) → 結果の文（api：ゲーム側の補助。強化の獲得・戦闘の開始など）
 const pickRandom = (arr) => arr[Math.floor(Math.random() * arr.length)];
-/** ランダムな強化を 1 段階（入る所があるものだけ）。kind / rarity で絞る */
+/** ランダムな おまもりを 1 段階（入る所があるものだけ）。rarity などで絞る */
 function gainRandom(run, f = () => true) {
   const lv = permLevels(run);
-  const cand = UPGRADES.filter((u) => u.rarity !== 'evolution' && f(u) && (lv[u.id] || 0) < u.maxLevel
-    && (lv[u.id] || run.slots[kindOf(u)].length < SLOT_MAX));
+  const cand = UPGRADES.filter((u) => kindOf(u) === 'passive' && u.rarity !== 'evolution' && f(u) && (lv[u.id] || 0) < u.maxLevel
+    && (lv[u.id] || run.slots.passive.length < SLOTS.passive));
   if (!cand.length) return null;
   // もっているものを少し優先。しんかへの道の一歩（evoPathStep）はぐっと出やすく
   const step = evoPathStep(run);
@@ -409,7 +381,7 @@ function gainRandom(run, f = () => true) {
   return u;
 }
 function upgradeRandomOwned(run) {
-  const owned = [...run.slots.weapon, ...run.slots.passive].filter((s) => s.lv < getUpgrade(s.id).maxLevel);
+  const owned = run.slots.passive.filter((s) => s.lv < getUpgrade(s.id).maxLevel);
   if (!owned.length) return null;
   const step = evoPathStep(run);
   const s = owned[weightedPick(owned, owned.map((x) => (x.id === step?.id ? 4 : 1)))];
@@ -440,10 +412,14 @@ export const EVENTS = [
         run.maxBonus += 10; run.light += 10; clampLight(run); addCurse(run, 'drowsy', 1);
         return 'ひつじはすやすや。ネムまで ちょっと眠くなってきた… 星明かりの最大 +10';
       } },
-      { label: 'いっしょに数をかぞえる', desc: 'ランダムな わざ +1　／　星明かり -15', fx(run) {
-        const u = gainRandom(run, (x) => kindOf(x) === 'weapon');
+      { label: 'いっしょに数をかぞえる', desc: 'ランダムな おまもり +1　／　星明かり -15', fx(run) {
+        const u = gainRandom(run);
         run.light -= 15; clampLight(run);
         return u ? `ひつじが百ぴき。数えおわったら ${lvText(run, u)} を思いついた。` : 'ひつじが百ぴき。…なにも起きなかった。';
+      } },
+      { label: 'なでてあげる', desc: '🐑 ひつじ +2', fx(run) {
+        const n = addSheep(run, 2);
+        return n > 0 ? `もこもこ。ひつじが ${n}ひき ついてきた。` : 'もこもこ。…でも、ひつじはもう いっぱい。';
       } },
     ],
   },
@@ -467,7 +443,7 @@ export const EVENTS = [
         run.light = maxLightOf(run); addCurse(run, 'drowsy', 2);
         return 'ぼふっ。ぜんぶ忘れてねむっちゃいそう… 星明かりが満ちた。';
       } },
-      { label: 'てっぺんの枕をもらう', desc: 'もっている強化を1つ +1（ランダム）　／　星明かり -15', fx(run) {
+      { label: 'てっぺんの枕をもらう', desc: 'もっている おまもりを1つ +1（ランダム）　／　星明かり -15', fx(run) {
         const u = upgradeRandomOwned(run) || gainRandom(run);
         run.light -= 15; clampLight(run);
         return u ? `登るのはたいへんだった。${lvText(run, u)} になった。` : 'てっぺんの枕は、ただの枕だった。';
@@ -478,9 +454,9 @@ export const EVENTS = [
     id: 'mirror', title: 'かがみの扉', icon: 'eye',
     text: 'ネムをうつす、大きな鏡。\n鏡の中のネムが、くすっと笑って手まねきしている。',
     choices: [
-      { label: 'ふれてみる', desc: 'もっている強化を1つ えらんで +1　／　星明かりの最大 -10', fx(run, api) {
+      { label: 'ふれてみる', desc: 'もっている おまもりを1つ えらんで +1　／　星明かりの最大 -10', fx(run, api) {
         run.maxBonus -= 10; clampLight(run);
-        api.pickOwned('もっている強化を 1つ えらんでね（+1）');
+        api.pickOwned('もっている おまもりを 1つ えらんでね（+1）');
         return null;
       } },
       { label: 'とおりすぎる', desc: 'なにもしない', fx() { return '鏡のネムは、ちょっとつまらなそうだった。'; } },
@@ -498,7 +474,7 @@ export const EVENTS = [
     id: 'candy', title: 'こぼれた金平糖', icon: 'candy',
     text: 'だれかがこぼした金平糖が、点々と光っている。\n甘いにおいがする。',
     choices: [
-      { label: 'ひろって食べる', desc: 'ランダムな きらきら強化 +1　／　つぎの2戦「もろい夢」', fx(run) {
+      { label: 'ひろって食べる', desc: 'ランダムな きらきらの おまもり +1　／　つぎの2戦「もろい夢」', fx(run) {
         const u = gainRandom(run, (x) => x.rarity === 'rare');
         addCurse(run, 'fragile', 2);
         return u ? `あまい…！ ${lvText(run, u)}。でも、ちょっと胸やけ。` : 'あまいけど、それだけだった。';
@@ -513,11 +489,11 @@ export const EVENTS = [
     id: 'carousel', title: '夜のメリーゴーランド', icon: 'moon',
     text: 'だれも乗っていない木馬が、音もなく回っている。\n一周すると、なにかが入れかわるらしい。',
     choices: [
-      { label: 'のってみる', desc: 'もっている強化を1つ手放し、べつの強化を2段階', fx(run) {
-        const all = [...run.slots.weapon.map((s, i) => ['weapon', i, s]), ...run.slots.passive.map((s, i) => ['passive', i, s])];
+      { label: 'のってみる', desc: 'もっている おまもりを1つ手放し、べつの おまもりを2段階', fx(run) {
+        const all = run.slots.passive.map((s, i) => ['passive', i, s]);
         if (!all.length) { const u = gainRandom(run); return u ? `くるくる…手の中に ${lvText(run, u)}。` : 'くるくる…なにも起きなかった。'; }
         const [k, i, s] = pickRandom(all);
-        const lost = getUpgrade(s.evo || s.id);
+        const lost = getUpgrade(s.id);
         dropSlot(run, k, i);
         const u = gainRandom(run, (x) => x.id !== s.id);
         if (u) takeUpgrade(run, u);
@@ -534,7 +510,17 @@ export function serialize(run) { return JSON.stringify(run); }
 export function deserialize(text) {
   try {
     const r = JSON.parse(text);
-    if (!r || r.v !== 1 || !Array.isArray(r.map)) return null;
+    if (!r || !Array.isArray(r.map)) return null;
+    if (r.v === 1) {
+      // 旧版（わざも一夜のビルドだった）→ わざは戦闘ごとになったので捨てる。なくなったおまもりは近いものへ
+      r.slots = { weapon: [], passive: (r.slots?.passive || []).map((x) => ({ id: x.id === 'net' ? 'lantern' : x.id, lv: x.lv }))
+        .filter((x) => getUpgrade(x.id)?.kind === 'passive') };
+      if (r.pending && r.pending.kind === 'reward') r.pending.offers = (r.pending.offers || []).filter((id) => getUpgrade(id)?.kind === 'passive');
+      for (const n of r.map) if (n.shop) n.shop = n.shop.filter((o) => getUpgrade(o.id)?.kind === 'passive');
+      r.v = 2;
+    }
+    if (r.v !== 2) return null;
+    r.sheep ??= SHEEP_START; r.weaponUse ??= {};
     return r;
   } catch { return null; }
 }

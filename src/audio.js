@@ -523,6 +523,35 @@ export class AudioManager {
         this._bell(84, t, 0.06, 0.35);
         this._bell(91, t + 0.06, 0.05, 0.4);
         break;
+      case 'specialReady':
+        // 必殺技のゲージがたまった：りん
+        this._bell(88, t, 0.07, 0.9); this._bell(95, t + 0.08, 0.05, 1.0);
+        break;
+      case 'specialStart':
+        this._noise({ t, dur: 0.5, vol: 0.06, type: 'bandpass', freq: 3000, freqEnd: 600, q: 0.7, attack: 0.05 });
+        this._tone({ freq: 70, freqEnd: 50, t, dur: 0.6, vol: 0.14, attack: 0.05, type: 'triangle' });
+        break;
+      case 'specialBells': {
+        // ちん・ちん・りーん（3 つ目がぴったりの時刻：0.8 秒後）
+        const t0 = t + 0.8 - 0.54;
+        this._bell(84, t0, 0.07, 0.5);
+        this._bell(84, t0 + 0.27, 0.07, 0.5);
+        this._bell(91, t0 + 0.54, 0.1, 1.2);
+        break;
+      }
+      case 'specialPerfect':
+        [79, 84, 88, 91, 96].forEach((m, i) => this._bell(m, t + i * 0.035, 0.07, 1.1));
+        this._tone({ freq: 140, freqEnd: 50, t, dur: 0.4, vol: 0.28, attack: 0.004, dest: X });
+        break;
+      case 'specialGood':
+        this._bell(86, t, 0.07, 0.8); this._bell(91, t + 0.05, 0.05, 0.8);
+        this._tone({ freq: 130, freqEnd: 50, t, dur: 0.35, vol: 0.24, attack: 0.004, dest: X });
+        break;
+      case 'sheep':
+        // ひつじ：やわらかい「めぇ」＋紙をめくる音
+        this._tone({ freq: 420 * v, freqEnd: 380 * v, t, dur: 0.32, vol: 0.06, attack: 0.03, type: 'triangle', detune: 30 });
+        this._noise({ t: t + 0.12, dur: 0.12, vol: 0.06, type: 'bandpass', freq: 3200, freqEnd: 1800, q: 0.8, attack: 0.005 });
+        break;
       case 'noCharge':
         this._tone({ freq: 220, freqEnd: 180, t, dur: 0.1, vol: 0.07, type: 'triangle' });
         break;
