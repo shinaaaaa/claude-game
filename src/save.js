@@ -21,6 +21,10 @@ const defaults = () => ({
   unlocked: { sleepy: true },
   seen: { sleepy: true }, // ギャラリーで見たもの（NEW 表示用）
   muted: false,
+  // 設定：hand = 'right'（右手で持つ：一時停止は左下）| 'left'。timing = 'normal' | 'easy'（判定 ×1.5）| 'auto'（いつも成功）
+  settings: { hand: 'right', timing: 'normal' },
+  // ヒントを出した回数（ゆっくりすぎるスワイプ など）
+  hints: { slowFlick: 0 },
 });
 
 let data = null;
@@ -38,7 +42,7 @@ export function loadSave() {
       const d = JSON.parse(raw);
       if (d && typeof d === 'object' && d.v === VERSION) {
         for (const k of Object.keys(data)) {
-          if (k === 'unlocked' || k === 'seen') Object.assign(data[k], d[k] || {});
+          if (k === 'unlocked' || k === 'seen' || k === 'settings' || k === 'hints') Object.assign(data[k], d[k] || {});
           else if (typeof d[k] === typeof data[k]) data[k] = d[k];
         }
       }
@@ -52,6 +56,9 @@ export function writeSave() {
 }
 
 export function setMutedSetting(b) { loadSave().muted = !!b; writeSave(); }
+export function setSetting(k, v) { loadSave().settings[k] = v; writeSave(); }
+/** ヒントの回数を 1 ふやす。戻り値＝ふやす前の回数 */
+export function bumpHint(k) { const h = loadSave().hints; const n = h[k] || 0; h[k] = n + 1; writeSave(); return n; }
 
 export function markSeen(id) {
   const d = loadSave();
