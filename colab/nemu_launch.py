@@ -23,6 +23,7 @@ PIDF = f"{C}/nemu_worker.pid"
 RCF = f"{C}/nemu_worker.rc"
 TOKEN_IN = f"{C}/nemu_token"
 TOKEN_RUN = f"{C}/.nemu_token_run"
+API_IN = f"{C}/nemu_api_auth"   # SDAI の入口の合言葉のハッシュ（「ユーザー名:パスワード」の SHA-256）。無ければ入口は開かない
 ATTACH = f"{C}/nemu_attach"   # run.sh が exec の直前に新しい値を書く。値が変わったら古い起動係は身を引く
 SILENT_KILL_SEC = float(os.environ.get("NEMU_SILENT_KILL_SEC", "900"))
 POLL = 0.5
@@ -67,7 +68,20 @@ def take_token():
     return t
 
 
-def start(token):
+def take_api_auth():
+    """届いた合言葉のハッシュを読み、元のファイルは必ず消す（ワーカーには環境変数で渡し、ディスクに残さない）。"""
+    a = ""
+    if os.path.isfile(API_IN):
+        try:
+            with open(API_IN, encoding="utf-8") as f:
+                a = f.read().strip().lower()
+        finally:
+            try: os.remove(API_IN)
+            except OSError: pass
+    return a if len(a) == 64 and all(c in "0123456789abcdef" for c in a) else ""
+
+
+def start(token, api_auth=""):
     import subprocess
     if not os.path.isfile(WORKER):
         say("ワーカーのファイルが VM にありません。")
@@ -80,6 +94,9 @@ def start(token):
         f.write(token)
     env = {k: v for k, v in os.environ.items() if k not in ("NEMU_GITHUB_TOKEN", "NEMU_LAB_TEST")}
     env.update(NEMU_TOKEN_FILE=TOKEN_RUN, PYTHONUNBUFFERED="1")
+    env.pop("NEMU_API_AUTH", None)
+    if api_auth:
+        env["NEMU_API_AUTH"] = api_auth
     log = open(LOG, "ab")
     # 新しいセッション（setsid）で起動: カーネルの再起動や接続切れの巻き添えにならない
     p = subprocess.Popen(
@@ -167,6 +184,7 @@ def follow(pid, offset, me):
 
 def main():
     token = take_token()
+    api_auth = take_api_auth()
     me = attach_id()
     pid = read_pid()
     if pid and alive(pid):
@@ -190,7 +208,7 @@ def main():
         if not token:
             say("GitHub トークンが VM に届いていません。")
             sys.exit(3)
-        pid, offset = start(token)
+        pid, offset = start(token, api_auth)
         rc = follow(pid, offset, me)
     sys.exit(rc)
 

@@ -29,7 +29,7 @@ HEARTBEAT_SEC = 300          # 待ち受け中に status/worker.json を更新�
 ATTN_SLICING_ON_LOW_VRAM = False  # T4 で最初から attention slicing を使うか（SDPA の方が速いので通常は OOM 時のみ）
 FALLBACK_MODELS = ["cagliostrolab/animagine-xl-3.1"]
 W = "/content/lab"           # nemu-lab ブランチの作業フォルダ
-WORKER_VERSION = 3
+WORKER_VERSION = 4
 HEADLESS = False             # colab/nemu_worker.py（Colab CLI で動かす版）では True
 
 # ---- CLI 版の設定（環境変数で上書きできます）----
@@ -55,7 +55,7 @@ STALL_SEC = int(_env("NEMU_STALL_SEC", str(30 * 60), r"\d{1,6}"))  # 本体が�
 SKIP_INSTALL = os.environ.get("NEMU_SKIP_INSTALL") == "1"  # ライブラリが入っている環境（手元での試験など）では pip を省く
 
 #@title 2. 決まりごと（安全設定・注文の検査・状態ファイル）
-import json, os, sys, re, glob, time, math, random, datetime, types
+import json, os, sys, re, glob, time, math, random, datetime, types, hashlib, io
 
 # 終了コード（CLI 版で tools/colab-wsl/run.sh が見分ける）
 EXIT_STOPPED, EXIT_ERROR, EXIT_AUTH, EXIT_NO_GPU, EXIT_INTERRUPTED, EXIT_RESTART = 0, 1, 3, 4, 130, 5
@@ -567,9 +567,10 @@ def generate(spec, out, jid=""):
     steps = min(spec["steps"], lim["max_steps"])
     seeds = list(spec["seeds"])[:lim["max_count"]]
     cfg = spec["cfg"]
-    load_model(spec["model"] or (MODEL if pipe is not None else None) or DEFAULT_MODEL)
+    wait_for_api()
+    with GPU_LOCK:
+        load_model(spec["model"] or (MODEL if pipe is not None else None) or DEFAULT_MODEL)
     sch = EulerDiscreteScheduler if spec["scheduler"] == "euler" else EulerAncestralDiscreteScheduler
-    pipe.scheduler = img2img.scheduler = sch.from_config(pipe.scheduler.config)
     init = Image.open(spec["init"]).convert("RGB").resize((wdt, hgt)) if spec["mode"] == "img2img" else None
     eff = max(1, int(steps * spec["strength"])) if init is not None else steps
     imgs, meta = [], []
@@ -583,12 +584,15 @@ def generate(spec, out, jid=""):
         common = dict(prompt=prompt, negative_prompt=neg, num_inference_steps=steps, guidance_scale=cfg,
                       generator=g, callback_on_step_end=cb)
         check_safety(common["prompt"], common["negative_prompt"])
-        t0 = time.time()
-        if init is None:
-            im = pipe(width=wdt, height=hgt, **common).images[0]
-        else:
-            im = img2img(image=init, strength=spec["strength"], **common).images[0]
-        sec = time.time() - t0
+        wait_for_api()   # SDAI からの注文を先に通す（1 枚ごとに譲る）
+        with GPU_LOCK:
+            pipe.scheduler = img2img.scheduler = sch.from_config(pipe.scheduler.config)
+            t0 = time.time()
+            if init is None:
+                im = pipe(width=wdt, height=hgt, **common).images[0]
+            else:
+                im = img2img(image=init, strength=spec["strength"], **common).images[0]
+            sec = time.time() - t0
         SPEED.add(sec, wdt, hgt, eff)
         name = f"{k}_{seed}"
         if spec["png"]:
@@ -604,6 +608,15 @@ def generate(spec, out, jid=""):
             "removed_tags": removed, "scheduler": spec["scheduler"], "mode": spec["mode"],
             "width": wdt, "height": hgt, "steps": steps, "cfg": cfg, "strength": spec["strength"],
             "ignored_keys": spec["ignored_keys"]}
+
+# GPU は 1 つなので、ジョブと SDAI の入口（CLI 版のみ）で順番に使う
+import threading
+GPU_LOCK = threading.Lock()
+API_WAITING = [0]
+
+def wait_for_api():
+    while API_WAITING[0] > 0:
+        time.sleep(0.2)
 
 def heartbeat(push=False, msg="lab status"):
     STATUS.update(model=MODEL, mem_level=MEM_LEVEL,
@@ -743,9 +756,102 @@ def worker_main():
 if not HEADLESS and not os.environ.get("NEMU_LAB_TEST"):
     worker_main()
 
+# ---- SDAI 用の入口（colab/nemu_api.py）。プロンプト・画像はどこにも書かず、表示もしない ----
+def api_generate(job, state):
+    """SDAI からの 1 回分。ジョブと同じ安全の決まりと上限をかける。結果はメモリ上だけ。"""
+    _, _, lim = reassert_safety()
+    prompt, neg, _ = apply_safety(job["prompt"], job["negative"])
+    side = lambda v: max(256, min(int(v), lim["max_side"])) // 8 * 8
+    wdt, hgt = side(job["width"]), side(job["height"])
+    steps = max(1, min(int(job["steps"]), lim["max_steps"]))
+    cfg = max(0.0, min(float(job["cfg"]), 30.0))
+    n = max(1, min(int(job["count"]), 4))
+    seed = int(job["seed"]) if str(job["seed"]).lstrip("-").isdigit() else -1
+    seeds = [seed + i if seed >= 0 else random.randint(0, 2**31 - 1) for i in range(n)]
+    sch = EulerDiscreteScheduler if job["sampler"].strip().lower() in ("euler", "k_euler") else EulerAncestralDiscreteScheduler
+    init = None
+    if job["init"] is not None:
+        init = Image.open(io.BytesIO(job["init"])).convert("RGB").resize((wdt, hgt))
+    strength = max(0.05, min(float(job["strength"]), 1.0))
+    eff = max(1, int(steps * strength)) if init is not None else steps
+    out = []
+    API_WAITING[0] += 1
+    try:
+        with GPU_LOCK:
+            pipe.scheduler = img2img.scheduler = sch.from_config(pipe.scheduler.config)
+            for k, sd in enumerate(seeds):
+                def cb(p, i, t, kw, k=k):
+                    progress()   # 生存の記録だけ（何も表示しない）
+                    state["progress"] = (k + (i + 1) / eff) / n
+                    if state.get("interrupt"):
+                        p._interrupt = True
+                    return kw
+                g = torch.Generator("cuda").manual_seed(sd)
+                common = dict(prompt=prompt, negative_prompt=neg, num_inference_steps=steps, guidance_scale=cfg,
+                              generator=g, callback_on_step_end=cb)
+                check_safety(common["prompt"], common["negative_prompt"])
+                if init is None:
+                    im = pipe(width=wdt, height=hgt, **common).images[0]
+                else:
+                    im = img2img(image=init, strength=strength, **common).images[0]
+                out.append(im)
+                if state.get("interrupt"):
+                    break
+    finally:
+        API_WAITING[0] -= 1
+        del prompt, neg
+    return out, seeds[:len(out)]
+
+def _file_hash(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return "-"
+
+def _tunnel(port):
+    """Cloudflare のクイックトンネルで入口を外に出し、URL を 1 行だけ表示する（落ちたら張り直す）。"""
+    import subprocess, urllib.request
+    exe = "/content/cloudflared"
+    if not os.path.isfile(exe):
+        urllib.request.urlretrieve(
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", exe)
+        os.chmod(exe, 0o755)
+    while True:
+        p = subprocess.Popen([exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        shown = False
+        for line in p.stderr:   # cloudflared の出力は URL 以外すべて捨てる
+            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+            if m and not shown:
+                print(f"NEMU_API_URL {m.group(0)}", flush=True); shown = True
+        p.wait()
+        print("SDAI の入口のトンネルが切れました。張り直します", flush=True)
+        time.sleep(10)
+
+def start_api():
+    """ハッシュを表示し、NEMU_API_AUTH（「ユーザー名:パスワード」の SHA-256）があれば入口を開く。"""
+    auth = os.environ.pop("NEMU_API_AUTH", "").strip().lower()
+    print(f"NEMU_HASH worker={_file_hash(os.path.abspath(__file__))} api={_file_hash('/content/nemu_api.py')}", flush=True)
+    if not re.fullmatch(r"[0-9a-f]{64}", auth):
+        STATUS["api"] = "off"
+        return
+    try:
+        sys.path.insert(0, "/content")
+        import nemu_api
+        nemu_api.start(api_generate, MODEL, auth)
+        threading.Thread(target=_tunnel, args=(nemu_api.PORT,), daemon=True).start()
+    except Exception as e:
+        STATUS["api"] = "off"
+        print(f"SDAI の入口を開けませんでした: {type(e).__name__}", flush=True)
+        return
+    STATUS["api"] = "on"
+    print("SDAI の入口を開きました（URL はトンネルがつながると表示します）", flush=True)
+
 # ---- 実行 ----
 def headless_main():
     try:
+        start_api()
         why = worker_main()
     except Exception:
         print("ワーカーが止まりました:\n" + mask_secret(traceback.format_exc()[-3000:], [TOKEN]), file=sys.stderr, flush=True)

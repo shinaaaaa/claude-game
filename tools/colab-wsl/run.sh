@@ -8,6 +8,10 @@
 #   ./tools/colab-wsl/run.sh log     # 作業録を流し見する（Ctrl+C で抜ける。ワーカーは止まりません）
 #   ./tools/colab-wsl/run.sh token   # GitHub トークンを入れ直す
 #   ./tools/colab-wsl/run.sh usage   # Colab のコンピューティング ユニットの残りと 1 時間あたりの消費
+#   ./tools/colab-wsl/run.sh api-pass # SDAI 用の入口の ユーザー名・パスワードを決める（次のワーカー起動から有効）
+#   ./tools/colab-wsl/run.sh api     # SDAI の接続先（URL）とユーザー名を表示
+#   ./tools/colab-wsl/run.sh api-off # SDAI 用の入口を使わない設定に戻す
+#   ./tools/colab-wsl/run.sh hash    # 手元のワーカーのファイルと、いま VM で動いているもののハッシュを比べる
 #
 # GPU は一度確保したら、ワーカーが落ちても・再起動の指示が来ても・この画面を閉じても、確保したまま使い回します。
 # 返却するのは「run.sh stop」か、Claude からの停止の指示のときだけです。
@@ -36,6 +40,10 @@ BEAT="$STATE_DIR/exec.beat"
 STOPFILE="$STATE_DIR/stop"
 VMFILE="$STATE_DIR/vm"            # 確保中の VM:「セッション名 GPU 確保時刻」
 REMOTE_TOKEN="/content/nemu_token"
+API_AUTH_FILE="$CONF_DIR/api_auth"   # 1 行目: ユーザー名、2 行目: 「ユーザー名:パスワード」の SHA-256（パスワードそのものは保存しない）
+API_URL_FILE="$STATE_DIR/api_url"
+HASH_FILE="$STATE_DIR/running_hash"
+API_MODULE="$REPO_DIR/colab/nemu_api.py"
 
 # WSL には OS のキーリングが無いので、Colab CLI のログイン情報はファイル型キーリングに保存する
 # （~/.local/share/python_keyring/ 、自分しか読めない権限）。これが無いと毎回ログインを求められる。
@@ -235,6 +243,17 @@ filter_output() {
     body="$line"
     [[ "$body" =~ ^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\]\ (.*)$ ]] && body="${BASH_REMATCH[1]}"
     [[ -z "${body// /}" ]] && continue
+    if [[ "$body" =~ ^NEMU_API_URL\ (https://[a-z0-9.-]+) ]]; then
+      (umask 077; printf '%s\n' "${BASH_REMATCH[1]}" >"$API_URL_FILE")
+      printf '%s   SDAI の入口が開きました: %s（ユーザー名などは「%s api」）\n' "$ts" "${BASH_REMATCH[1]}" "$SELF" | tee -a "$WORKLOG"
+      set_now "SDAI" "${BASH_REMATCH[1]}"
+      continue
+    fi
+    if [[ "$body" =~ ^NEMU_HASH\ (.*)$ ]]; then
+      printf '%s %s\n' "$ts" "${BASH_REMATCH[1]}" >"$HASH_FILE"
+      printf '%s   動かすワーカーのハッシュ: %s\n' "$ts" "${BASH_REMATCH[1]}" | tee -a "$WORKLOG"
+      continue
+    fi
     if [[ "$body" =~ $WORKLOG_RE ]]; then
       printf '%s   %s\n' "$ts" "$body" | tee -a "$WORKLOG"
       set_now "出来事" "$body"
@@ -257,6 +276,16 @@ run_worker() {
   if ! colab_cmd upload -s "$VM_SESSION" "$WORKER" /content/nemu_worker.py </dev/null >>"$LOG" 2>&1; then
     log "ワーカーを VM に送れませんでした。"
     return 11
+  fi
+  if [[ -f "$API_MODULE" ]]; then
+    colab_cmd upload -s "$VM_SESSION" "$API_MODULE" /content/nemu_api.py </dev/null >>"$LOG" 2>&1 || log "SDAI の入口のファイルを送れませんでした。"
+  fi
+  rm -f "$API_URL_FILE"
+  if [[ -s "$API_AUTH_FILE" ]]; then   # 送るのはハッシュだけ。起動係が読んだらすぐ消す
+    local ah="$STATE_DIR/api_auth.up"
+    (umask 077; sed -n 2p "$API_AUTH_FILE" >"$ah")
+    colab_cmd upload -s "$VM_SESSION" "$ah" /content/nemu_api_auth </dev/null >>"$LOG" 2>&1 || log "SDAI の合言葉を送れませんでした。"
+    rm -f "$ah"
   fi
   # 接続ごとに新しい印を VM に置く。前の接続の起動係がカーネルに残っていても、これを見て身を引く
   local attach="$STATE_DIR/attach" epid rc
@@ -425,6 +454,39 @@ cmd_status() {
   [[ -f "$WORKLOG" ]] && { echo "--- 作業録の末尾（$WORKLOG）---"; tail -n 25 "$WORKLOG"; }
 }
 
+cmd_api_pass() {
+  local u p1 p2
+  read -r -p "SDAI で使うユーザー名（既定: nemu）: " u; u="${u:-nemu}"
+  [[ "$u" == *:* ]] && { echo "ユーザー名に : は使えません。" >&2; exit 1; }
+  read -r -s -p "パスワード（12 文字以上）: " p1; echo
+  read -r -s -p "もう一度: " p2; echo
+  [[ "$p1" == "$p2" ]] || { echo "一致しませんでした。" >&2; exit 1; }
+  (( ${#p1} >= 12 )) || { echo "12 文字以上にしてください。" >&2; exit 1; }
+  (umask 077; { printf '%s\n' "$u"; printf '%s' "$u:$p1" | sha256sum | cut -d' ' -f1; } >"$API_AUTH_FILE")
+  unset p1 p2
+  echo "保存しました（パスワードそのものは保存せず、ハッシュだけを $API_AUTH_FILE に置きました）。"
+  echo "次にワーカーが起動したときから使えます。いま動いているワーカーに反映するには、Claude に「ワーカーを再起動して」と頼んでください（GPU は確保したままです）。"
+}
+
+cmd_api() {
+  if [[ ! -s "$API_AUTH_FILE" ]]; then echo "SDAI の入口は未設定です。「$SELF api-pass」で設定してください。"; return; fi
+  echo "ユーザー名: $(sed -n 1p "$API_AUTH_FILE")"
+  if [[ -s "$API_URL_FILE" ]]; then
+    echo "接続先 URL: $(cat "$API_URL_FILE")"
+    echo "SDAI FOSS の設定: サーバーの種類「Automatic1111」→ URL に上のアドレス → 認証あり（ユーザー名・パスワード）"
+  else
+    echo "接続先 URL: まだ届いていません（ワーカーの起動中か、入口を有効にする前に起動したワーカーです）。"
+  fi
+}
+
+cmd_hash() {
+  echo "--- 手元のファイル（git の $(git -C "$REPO_DIR" log --oneline -1 2>/dev/null | cut -c1-50)）---"
+  (cd "$REPO_DIR" && sha256sum colab/nemu_worker.py colab/nemu_api.py colab/nemu_launch.py 2>/dev/null)
+  echo "--- いま VM で動いているワーカーが起動時に報告したもの ---"
+  if [[ -s "$HASH_FILE" ]]; then cat "$HASH_FILE"; else echo "（まだ報告がありません。ワーカー 4 版以降が起動すると記録されます）"; fi
+  echo "worker= と api= の値が、上の nemu_worker.py・nemu_api.py と同じなら、その版が動いています。"
+}
+
 case "${1:-run}" in
   run|start) cmd_run ;;
   setup)     cmd_setup ;;
@@ -433,6 +495,10 @@ case "${1:-run}" in
   log)       touch "$WORKLOG"; tail -n 40 -f "$WORKLOG" ;;
   token)     save_token ;;
   usage)     need_cli; colab usage ;;
+  api-pass)  cmd_api_pass ;;
+  api)       cmd_api ;;
+  api-off)   rm -f "$API_AUTH_FILE" "$API_URL_FILE"; echo "SDAI の入口を使わない設定にしました（次のワーカー起動から）。" ;;
+  hash)      cmd_hash ;;
   -h|--help|help) sed -n '2,16p' "$SELF" ;;
-  *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage]" >&2; exit 2 ;;
+  *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage|api-pass|api|api-off|hash]" >&2; exit 2 ;;
 esac
