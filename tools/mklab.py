@@ -848,10 +848,37 @@ if not os.environ.get("NEMU_LAB_TEST"):
 
 CLI_MAIN = r'''
 # ---- SDAI 用の入口（colab/nemu_api.py）。プロンプト・画像はどこにも書かず、表示もしない ----
+# SDAI の決まり（ジョブとは別）:
+#   - ポジティブプロンプトは書き換えない。
+#   - 成人向けの表現は制限しない。未成年に見える絵を防ぐ部分だけは必ずかける:
+#     ネガティブに API_MINOR_NEG を付ける / 年齢を下げる言葉があれば生成しない / chibi のときはジョブと同じ安全タグに戻す。
+API_MINOR_NEG = "child, loli, shota, aged down, toddler"
+_API_MINOR_RE = re.compile(
+    r"\b(child|children|kid|kids|loli|lolicon|shota|shotacon|toddler|baby|infant|preteen|underage|teen|teens|teenage|"
+    r"young (girl|boy)|little (girl|boy)|aged down|elementary school(er)?|kindergarten(er)?)\b|"
+    r"幼女|幼児|子供|子ども|小学生|中学生|ロリ|ショタ|園児", re.I)
+
+def api_safety(prompt, negative):
+    """(そのままのプロンプト, 使うネガティブ) を返す。年齢を下げる言葉があれば ValueError。"""
+    prompt = str(prompt or "")
+    if not prompt.strip():
+        raise ValueError("empty prompt")
+    if _API_MINOR_RE.search(prompt):
+        raise ValueError("blocked")
+    neg_c, _, _ = _canonical_safety()
+    head = neg_c if is_chibi(prompt) else API_MINOR_NEG
+    return prompt, ", ".join([head] + [t for t in _tags(negative) if t.lower() not in {x.lower() for x in _tags(head)}])
+
+def api_check(prompt, negative):
+    """生成の直前の最終確認（API_MINOR_NEG が先頭にあるか、chibi なら全部入りか）。"""
+    neg_c, _, _ = _canonical_safety()
+    if _API_MINOR_RE.search(prompt) or not str(negative).startswith(neg_c if is_chibi(prompt) else API_MINOR_NEG):
+        raise RuntimeError("safety check failed")
+
 def api_generate(job, state):
-    """SDAI からの 1 回分。ジョブと同じ安全の決まりと上限をかける。結果はメモリ上だけ。"""
+    """SDAI からの 1 回分。上限はジョブと同じ。結果はメモリ上だけ。"""
     _, _, lim = reassert_safety()
-    prompt, neg, _ = apply_safety(job["prompt"], job["negative"])
+    prompt, neg = api_safety(job["prompt"], job["negative"])
     side = lambda v: max(256, min(int(v), lim["max_side"])) // 8 * 8
     wdt, hgt = side(job["width"]), side(job["height"])
     steps = max(1, min(int(job["steps"]), lim["max_steps"]))
@@ -880,7 +907,7 @@ def api_generate(job, state):
                 g = torch.Generator("cuda").manual_seed(sd)
                 common = dict(prompt=prompt, negative_prompt=neg, num_inference_steps=steps, guidance_scale=cfg,
                               generator=g, callback_on_step_end=cb)
-                check_safety(common["prompt"], common["negative_prompt"])
+                api_check(common["prompt"], common["negative_prompt"])
                 if init is None:
                     im = pipe(width=wdt, height=hgt, **common).images[0]
                 else:

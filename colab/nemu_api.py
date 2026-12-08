@@ -9,7 +9,9 @@
   エラーのときも、返すのは例外の種類名だけです（プロンプトを含みうる本文は返しません）。
 - パスワードはここには届きません。届くのは「ユーザー名:パスワード」の SHA-256 だけで、
   送られてきた Basic 認証を同じ方法でハッシュして比べます。
-- 安全のための決まり（禁止タグ・上限）は、ワーカー側の生成関数がジョブと同じものを毎回かけます。
+- ポジティブプロンプトは書き換えません。成人向けの表現は制限しません。
+  未成年に見える絵を防ぐ決まり（年齢を下げる言葉の拒否・ネガティブへの追加）と上限だけ、
+  ワーカー側の api_generate が毎回かけます（ゲーム用ジョブの決まりとは別）。
 
 ワーカー（nemu_worker.py）は start(generate, model_name, auth_hash) を呼ぶだけです。
 generate(req) は dict を受け取り、(PIL 画像のリスト, シードのリスト) を返します。
@@ -145,6 +147,8 @@ def make_handler(generate, model_name, auth_hash):
                 info = json.dumps({"seed": seeds[0] if seeds else -1, "all_seeds": seeds,
                                    "subseed": -1, "all_subseeds": [-1] * len(seeds)})
                 self._send(200, {"images": out, "parameters": {}, "info": info})
+            except ValueError as e:    # 年齢を下げる言葉で止めたときは、その旨だけ返す
+                self._send(400, {"error": "blocked: age-related word in prompt" if str(e) == "blocked" else "bad request"})
             except Exception as e:     # 中身（プロンプトを含みうる）は返さず、種類名だけ
                 self._send(500, {"error": type(e).__name__})
 
