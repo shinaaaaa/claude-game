@@ -854,7 +854,7 @@ CLI_MAIN = r'''
 #     年齢を下げる言葉があれば生成しない / chibi のときはジョブと同じ決まり（apply_safety）に戻す。
 API_MINOR_NEG = "child, loli, shota, aged down, toddler"
 _API_MINOR_RE = re.compile(
-    r"\b(child|children|kid|kids|loli|lolicon|shota|shotacon|toddler|baby|infant|preteen|underage|teen|teens|teenage|"
+    r"\b(child|children|kid|kids|loli|lolicon|shota|shotacon|toddler|baby|infant|preteen|underage|teen|teens|teenage|teenager|teenagers|"
     r"young (girl|boy)|little (girl|boy)|aged down|elementary school(er)?|kindergarten(er)?)\b|"
     r"幼女|幼児|子供|子ども|小学生|中学生|ロリ|ショタ|園児", re.I)
 
