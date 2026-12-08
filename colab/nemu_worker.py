@@ -758,9 +758,9 @@ if not HEADLESS and not os.environ.get("NEMU_LAB_TEST"):
 
 # ---- SDAI 用の入口（colab/nemu_api.py）。プロンプト・画像はどこにも書かず、表示もしない ----
 # SDAI の決まり（ジョブとは別）:
-#   - ポジティブプロンプトは書き換えない。
 #   - 成人向けの表現は制限しない。未成年に見える絵を防ぐ部分だけは必ずかける:
-#     ネガティブに API_MINOR_NEG を付ける / 年齢を下げる言葉があれば生成しない / chibi のときはジョブと同じ安全タグに戻す。
+#     プロンプトの先頭に adult, mature female を付ける / ネガティブに API_MINOR_NEG を付ける /
+#     年齢を下げる言葉があれば生成しない / chibi のときはジョブと同じ決まり（apply_safety）に戻す。
 API_MINOR_NEG = "child, loli, shota, aged down, toddler"
 _API_MINOR_RE = re.compile(
     r"\b(child|children|kid|kids|loli|lolicon|shota|shotacon|toddler|baby|infant|preteen|underage|teen|teens|teenage|"
@@ -768,20 +768,27 @@ _API_MINOR_RE = re.compile(
     r"幼女|幼児|子供|子ども|小学生|中学生|ロリ|ショタ|園児", re.I)
 
 def api_safety(prompt, negative):
-    """(そのままのプロンプト, 使うネガティブ) を返す。年齢を下げる言葉があれば ValueError。"""
+    """(使うプロンプト, 使うネガティブ) を返す。年齢を下げる言葉があれば ValueError。"""
     prompt = str(prompt or "")
     if not prompt.strip():
         raise ValueError("empty prompt")
     if _API_MINOR_RE.search(prompt):
         raise ValueError("blocked")
-    neg_c, _, _ = _canonical_safety()
-    head = neg_c if is_chibi(prompt) else API_MINOR_NEG
-    return prompt, ", ".join([head] + [t for t in _tags(negative) if t.lower() not in {x.lower() for x in _tags(head)}])
+    if is_chibi(prompt):
+        p, n, _ = apply_safety(prompt, negative)   # ちびキャラはゲーム用ジョブと同じ決まり
+        return p, n
+    _, pos_c, _ = _canonical_safety()
+    neg = [t for t in _tags(negative) if t.lower() not in {x.lower() for x in _tags(API_MINOR_NEG)}]
+    return pos_c + ", " + prompt, ", ".join([API_MINOR_NEG] + neg)
 
 def api_check(prompt, negative):
-    """生成の直前の最終確認（API_MINOR_NEG が先頭にあるか、chibi なら全部入りか）。"""
-    neg_c, _, _ = _canonical_safety()
-    if _API_MINOR_RE.search(prompt) or not str(negative).startswith(neg_c if is_chibi(prompt) else API_MINOR_NEG):
+    """生成の直前の最終確認。"""
+    if _API_MINOR_RE.search(prompt):
+        raise RuntimeError("safety check failed")
+    if is_chibi(prompt):
+        return check_safety(prompt, negative)
+    _, pos_c, _ = _canonical_safety()
+    if not (str(prompt).startswith(pos_c) and str(negative).startswith(API_MINOR_NEG)):
         raise RuntimeError("safety check failed")
 
 def api_generate(job, state):
