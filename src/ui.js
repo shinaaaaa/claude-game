@@ -148,7 +148,12 @@ export class UI {
     const s = g.state, prev = this.prevState;
     if (s !== prev) {
       if (RUN_STATES.has(s)) this.runUI.onState(s);
-      if (s === 'title') this.confirmNew = 0;
+      if (s === 'title') {
+        this.confirmNew = 0;
+        // タイトルのネムは、解放したおもいでの絵から毎回ひとつ
+        const un = loadSave().unlocked, ids = ['sleepy', ...MEMORIES.filter((m) => m.thumb === 'full' && un[m.id]).map((m) => m.id)];
+        this.titlePose = ids[Math.floor(Math.random() * ids.length)];
+      }
       if (s === 'gameover' || s === 'victory') { this.end = this.makeEnd(s === 'victory'); this.cut = null; this.bubble = null; }
       if (s === 'gallery') this.openGallery();
       if (s === 'title') { this.titleFocus = 0; }
@@ -363,7 +368,7 @@ export class UI {
     const glow = ctx.createRadialGradient(px, py - ph * 0.55, 10, px, py - ph * 0.55, ph * 0.6);
     glow.addColorStop(0, 'rgba(203,184,240,0.35)'); glow.addColorStop(1, 'rgba(203,184,240,0)');
     ctx.fillStyle = glow; ctx.fillRect(px - ph, py - ph * 1.2, ph * 2, ph * 1.3);
-    try { drawNemuPortrait(ctx, px, py, ph, 'sleepy', t); } catch { /* noop */ }
+    try { drawNemuPortrait(ctx, px, py, ph, this.titlePose || 'sleepy', t); } catch { /* noop */ }
     ctx.restore();
     this.drawDust(ctx);
 
@@ -617,14 +622,15 @@ export class UI {
     // レイアウト
     let L;
     if (port) {
-      const ph = H * 0.5, feet = H * 0.6;
-      const gw = W - 40, cols = 4, gap = 10, cw = (gw - gap * (cols - 1)) / cols, ch = Math.min(cw * 1.12, (H - (feet + 140) - 70) / 2 - gap);
+      const cols = n > 12 ? 5 : 4, rows = Math.ceil(n / cols);
+      const ph = H * (rows > 2 ? 0.39 : 0.5), feet = H * (rows > 2 ? 0.5 : 0.6);
+      const gw = W - 40, gap = rows > 2 ? 8 : 10, cw = (gw - gap * (cols - 1)) / cols, ch = Math.min(cw * 1.12, (H - (feet + 142) - 34) / rows - gap);
       L = { px: W / 2, feet, ph, hx: W / 2, hy: 62, capX: 20, capY: feet + 10, capW: gw, capH: 118, gx: 20, gy: feet + 142, cols, gap, cw, ch, hintY: H - 18 };
     } else {
       const colW = Math.min(640, W * 0.52), colX = W - colW - Math.max(24, W * 0.04);
-      const cols = 4, gap = 12, cw = (colW - gap * (cols - 1)) / cols, ch = Math.min(cw * 1.12, (H * 0.6 - 20) / 2);
+      const cols = n > 12 ? 5 : 4, rows = Math.ceil(n / cols), gap = rows > 2 ? 8 : 12, cw = (colW - gap * (cols - 1)) / cols, ch = Math.min(cw * 1.12, (H * 0.6 - 20) / rows - gap);
       const gy = H * 0.17;
-      L = { px: Math.max(colX * 0.5, H * 0.3), feet: H * 1.0, ph: H * 0.92, hx: colX + colW / 2, hy: H * 0.085, capX: colX, capY: gy + ch * 2 + gap + 16, capW: colW, capH: 118,
+      L = { px: Math.max(colX * 0.5, H * 0.3), feet: H * 1.0, ph: H * 0.92, hx: colX + colW / 2, hy: H * 0.085, capX: colX, capY: gy + (ch + gap) * rows + 6, capW: colW, capH: 118,
         gx: colX, gy, cols, gap, cw, ch, hintY: H - 18 };
     }
     G.cols = L.cols;
@@ -710,7 +716,7 @@ export class UI {
       ctx.shadowBlur = 0;
       ctx.save();
       rr(ctx, x, y, L.cw, L.ch, 14); ctx.clip();
-      const img = this.portraitImage(m.id, L.cw, L.ch, 'bust', !u);
+      const img = this.portraitImage(m.id, L.cw, L.ch, m.thumb || 'bust', !u);
       if (img) { ctx.globalAlpha = u ? 1 : 0.8; ctx.drawImage(img, x, y, L.cw, L.ch); ctx.globalAlpha = 1; }
       if (!u) {
         ctx.font = font(L.cw * 0.3, 900); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';

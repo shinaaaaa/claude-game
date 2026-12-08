@@ -12,13 +12,22 @@ export const MEMORIES = [
   { id: 'surprised', title: '夜喰い月', cond: '夜喰い月に 出会う', line: '…あんなに大きいなんて、聞いてない' },
   { id: 'awake', title: 'ぱちっ', cond: '100 コンボを つなぐ', line: '…いまのわたし、ちょっと本気だったよ' },
   { id: 'happy', title: 'おはよう', cond: '夜明けを むかえる', line: 'ねぇ…ごほうび、くれる？' },
+  // ポーズ違いの絵（全身で見せる）
+  { id: 'pose_wave', title: 'こんばんは', cond: 'はじめから', line: 'あ、来てくれた。…こっち、こっち', thumb: 'full' },
+  { id: 'pose_bunny', title: 'ふたりめのともだち', cond: 'ゆめを 2回 見る', line: 'この子もね、いっしょに待ってたの', thumb: 'full' },
+  { id: 'pose_yawn', title: 'ふぁぁ', cond: 'ゆめを 5回 見る', line: '…いまの、見てないよね？', thumb: 'full' },
+  { id: 'pose_peek', title: 'まくらのかげ', cond: '50 コンボを つなぐ', line: '…ちょっとだけ、てれてるだけ', thumb: 'full' },
+  { id: 'pose_star', title: 'ひろった ひかり', cond: 'これまでに 悪夢を 1000体 はらう', line: 'あったかいね。あなたにも、わけてあげる', thumb: 'full' },
+  { id: 'pose_moon', title: 'つきのうえ', cond: '夜明けを 3回 むかえる', line: 'ここからだと、あなたの夜もよく見えるよ', thumb: 'full' },
+  { id: 'pose_cloud', title: 'くものベッド', cond: 'これまでに 悪夢を 3000体 はらう', line: '……すぅ……', thumb: 'full' },
+  { id: 'pose_blanket', title: 'もうすこしだけ', cond: 'ゆめを 10回 見る', line: 'まだ、帰らないで。…もうすこしだけ', thumb: 'full' },
 ];
 
 const defaults = () => ({
   v: VERSION,
   bestTime: 0, bestKills: 0, bestCombo: 0, bestLevel: 0,
   victories: 0, runs: 0, totalKills: 0,
-  unlocked: { sleepy: true },
+  unlocked: { sleepy: true, pose_wave: true },
   seen: { sleepy: true }, // ギャラリーで見たもの（NEW 表示用）
   muted: false,
   // 設定：hand = 'right'（右手で持つ：一時停止は左下）| 'left'。timing = 'normal' | 'easy'（判定 ×1.5）| 'auto'（いつも成功）
@@ -103,6 +112,13 @@ export function recordRun(game, victory) {
     surprised: !!s.bossSpawned,
     awake: combo >= 100,
     happy: !!victory,
+    pose_bunny: d.runs >= 2,
+    pose_yawn: d.runs >= 5,
+    pose_peek: combo >= 50,
+    pose_star: d.totalKills >= 1000,
+    pose_moon: d.victories >= 3,
+    pose_cloud: d.totalKills >= 3000,
+    pose_blanket: d.runs >= 10,
   };
   const unlocks = [];
   for (const m of MEMORIES) if (want[m.id] && !d.unlocked[m.id]) { d.unlocked[m.id] = true; unlocks.push(m.id); }

@@ -54,5 +54,47 @@
       "footY": 0.98,
       "scale": 1.25
     }
+  },
+  "poses": {
+    "wave": {
+      "file": "poses/nemu_pose_wave.webp",
+      "w": 768,
+      "h": 900
+    },
+    "moon": {
+      "file": "poses/nemu_pose_moon.webp",
+      "w": 794,
+      "h": 900
+    },
+    "bunny": {
+      "file": "poses/nemu_pose_bunny.webp",
+      "w": 906,
+      "h": 900
+    },
+    "yawn": {
+      "file": "poses/nemu_pose_yawn.webp",
+      "w": 718,
+      "h": 900
+    },
+    "cloud": {
+      "file": "poses/nemu_pose_cloud.webp",
+      "w": 910,
+      "h": 900
+    },
+    "star": {
+      "file": "poses/nemu_pose_star.webp",
+      "w": 760,
+      "h": 900
+    },
+    "peek": {
+      "file": "poses/nemu_pose_peek.webp",
+      "w": 945,
+      "h": 900
+    },
+    "blanket": {
+      "file": "poses/nemu_pose_blanket.webp",
+      "w": 933,
+      "h": 900
+    }
   }
 }

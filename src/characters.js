@@ -2373,6 +2373,17 @@ function measureFaceX(img, fallback) {
       };
       img.src = new URL(e.file, base).href;
     }
+    // ポーズ違いの全身絵（おもいで・タイトル用）。名前は pose_<id>
+    for (const [name, e] of Object.entries(man.poses || {})) {
+      const img = new Image();
+      img.onload = () => {
+        const f = { ...def, ...(e.framing || {}) };
+        f.faceX = measureFaceX(img, f.faceX);
+        portraitImages[`pose_${name}`] = { img, ...f, pose: true };
+        portraitArt.version++;
+      };
+      img.src = new URL(e.file, base).href;
+    }
     for (const [name, e] of Object.entries(man.sprites || {})) {
       const img = new Image();
       img.onload = () => { spriteImages[name] = { img, footY: e.footY ?? 0.98, scale: e.scale ?? 1 }; };
