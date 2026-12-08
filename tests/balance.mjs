@@ -2,12 +2,16 @@
 // headlessly with a scripted bot at accelerated time, and reports per-battle length, boss time-to-kill and run length.
 // Usage: node tests/balance.mjs [runs=6] [policies=all] [seedBase=1]
 //   policies (comma separated): human (good picks, ~6 decisions/s), random (random picks),
-//   casual (random picks, slow reactions, sloppy aim), passive (never attacks),
-//   aim (plays like human but commits to the evolution path of its first わざ: takes every step on it,
-//        spends rests on it), aim:<weapon id> (same, but starts the night with that わざ Lv1 — a test cheat
-//        to check one evolution, e.g. aim:lance), kite / aggro (frame-perfect superhuman bots).
+//   casual (random picks, slow reactions, sloppy aim, sloppy timing), passive (never attacks),
+//   aim (plays like human but commits to one evolution path: takes the partner おまもり the reward keeps offering,
+//        then levels that わざ in every battle), aim:<weapon id> (same, but starts the night holding that わざ's
+//        partner おまもり — a test cheat to check one evolution, e.g. aim:lance), kite / aggro (superhuman bots).
 //   all = aim,human,casual
 //   e.g. node tests/balance.mjs 4 human,casual
+// Environment: VIEW=390x844 (default portrait phone; 1280x720 for desktop), ASSIST=0 (turn the dash aim assist off),
+//   SPECIAL=0 (the bot never uses the special move), SIGMA=<s> (override the timing-tap error of every policy, seconds)
+// Every policy uses the special move (おやすみの流れ星) when it is ready and a big target (or a crowd) is on screen,
+// and taps the timing ring with a policy-specific error (aim 0.06 s, human 0.09 s, casual 0.2 s and forgets half the time).
 // The page's own requestAnimationFrame loop is disabled; the harness calls game.update(dt)
 // directly (fixed 1/60 s steps) and drives the shared `input` object, so a 5-minute run
 // takes a few seconds. Math.random is replaced with a seeded PRNG for reproducible runs.
@@ -33,6 +37,9 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, r));
 const url = `http://localhost:${server.address().port}/`;
 const browser = await chromium.launch();
+const [VW, VH] = (process.env.VIEW || '390x844').split('x').map(Number);
+const VIEWPORT = { width: VW, height: VH };
+const ENV = { SIGMA: process.env.SIGMA, SPECIAL: process.env.SPECIAL, ASSIST: process.env.ASSIST };
 
 // ---------------------------------------------------------------------------
 // In-page bot. Runs `frames` fixed steps and returns sampled metrics.
@@ -40,6 +47,7 @@ function botScript() {
   window.__bot = {
     setup(policy) {
       const g = window.__game;
+      g.fixedStep = true;   // the ring of the special follows the simulated clock, not the wall clock
       this.aimFor = policy.startsWith('aim:') ? policy.slice(4) : null;
       this.policy = policy.startsWith('aim') ? 'aim' : policy;
       this.aimTarget = this.aimFor; this.evoFloors = [];
@@ -50,7 +58,15 @@ function botScript() {
       this.peakEnemies = 0; this.levelAt = {};
       this.battles = []; this.cur = null; this.counts = { levelup: 0, reward: 0, map: 0, shop: 0, rest: 0, event: 0 }; this.evos = []; this.decisions = [];
       g.newRun(Math.floor(Math.random() * 1e9));
-      if (this.aimFor) g.run.slots.weapon.push({ id: this.aimFor, lv: 1 });
+      if (this.aimFor) { const e = this.U.EVO_OF[this.aimFor]; if (e) g.run.slots.passive.push({ id: e.partner, lv: 1 }); }
+      this.sigma = Number(window.__ENV.SIGMA ?? NaN);
+      if (!(this.sigma >= 0)) this.sigma = { aim: 0.06, human: 0.09, casual: 0.2 }[this.policy] ?? 0.1;
+      this.useSpecial = window.__ENV.SPECIAL !== '0' && this.policy !== 'passive';
+      g.assist = window.__ENV.ASSIST !== '0';
+      this.sp = { casts: 0, grades: { perfect: 0, good: 0, ok: 0 } };
+      this.bossTaken = { boss: 0, other: 0 };
+      this.rerolls = { levelup: 0, reward: 0, shop: 0 };
+      this.battleEvos = [];
       // instrument damage by source
       const self = this;
       const E = g.enemies.constructor; // Array; patch prototype via first created enemy later
@@ -62,6 +78,7 @@ function botScript() {
         const ok = origHurt.call(this, amount, game, src);
         if (ok) {
           self.hitsTaken++; self.dmgTaken += amount;
+          if (game.boss) self.bossTaken[src?.isBoss || (src && 'vx' in src && !src.isBoss && !src.type) ? 'boss' : 'other'] += amount;
           const k = (game.boss ? 'B:' : game.director?.elite && !game.director.elite.dead ? 'E:' : '') + (src?.elite ? '*' : '') + (src?.type || (src && 'vx' in src ? 'bullet' : 'other')) + '/' + amount;
           self.hitSrc[k] = (self.hitSrc[k] || 0) + 1;
         }
@@ -87,33 +104,39 @@ function botScript() {
       this._patched = true;
       void proto;
     },
+    // level-up (わざ only; evolutions come first when ready)
+    lvScore(g, u) {
+      if (u.rarity === 'evolution') return 1000;
+      if (u.rarity === 'fallback') return g.player.light / g.player.maxLight < 0.5 && u.id === 'fb_milk' ? 40 : 5;
+      const lv = g.upgradeLevels[u.id] || 0;
+      const e = this.U.EVO_OF[u.id];
+      const partner = e && (g.permLevels[e.partner] || 0) > 0;
+      const held = this.U.heldWeapons(g).length;
+      let s = this.prio(u.id) + (lv > 0 ? 30 : 0) + (partner ? 60 : 0);
+      if (this.policy === 'aim' && u.id === this.target(g.run)) s += 500;
+      if (!lv && held >= 4) s -= 40;   // focus
+      return s;
+    },
     choose(g) {
       const ups = g.pendingUpgrades;
       let idx = 0;
       if (this.policy === 'random' || this.policy === 'casual') idx = Math.floor(Math.random() * ups.length);
       else {
-        // simple "build" policy: evolutions > chain cores > offense > defense
-        const pri = {
-          evolution: 100, pofu: 40, shower: 38, meteor: 36, spill: 34, konpeito: 30, mofu: 30, trail: 28, cozy: 26,
-          hug: 25, sheep: 22, spare: 20, bigpillow: 18, warmth: 18, milk: 16, lost: 16, candy: 15, wish: 14,
-          thud: 24, landing: 14, yumeutsutsu: 12, veil: 12, lullaby: 10, longdream: 10, feather: 9, net: 8, lantern: 5,
-        };
-        let best = -1;
-        ups.forEach((u, i) => {
-          let s = u.rarity === 'evolution' ? 100 : (pri[u.id] ?? 1);
-          if (g.player.light / g.player.maxLight < 0.4 && ['milk', 'veil', 'lullaby', 'fb_milk', 'fb_star'].includes(u.id)) s += 30;
-          if (s > best) { best = s; idx = i; }
-        });
+        let best = -1e9;
+        ups.forEach((u, i) => { const s = this.lvScore(g, u); if (s > best) { best = s; idx = i; } });
+        // ねがえり: nothing on the path and nothing I already hold
+        if (best < 40 && g.rerolls > 0 && g.rerollLevelUp()) { this.rerolls.levelup++; return; }
       }
       this.picks.push(ups[idx]?.id);
       this.counts.levelup++;
+      if (ups[idx]?.rarity === 'evolution') { this.evos.push(ups[idx].id); this.evoFloors.push((g.battle?.floor ?? 0) + 1); }
       g.chooseUpgrade(idx);
     },
     // ---- run-level decisions (map / reward / shop / rest / event) ----
     prio(id) {
-      const pri = { lance: 46, pofu: 40, shower: 38, meteor: 36, mofu: 36, spill: 34, charge: 20, trail: 28, thud: 26,
-        hug: 30, hunter: 28, konpeito: 24, wish: 22, warmth: 22, sheep: 22, spare: 20, cozy: 18, milk: 18, landing: 16, candy: 15,
-        bigpillow: 15, lost: 14, yumeutsutsu: 12, veil: 14, lullaby: 10, longdream: 10, feather: 9, net: 6, lantern: 5 };
+      const pri = { lance: 46, pofu: 40, shower: 38, meteor: 36, mofu: 36, spill: 34, stack: 30, trail: 28, thud: 26,
+        hug: 30, hunter: 28, konpeito: 24, wish: 22, warmth: 22, sheep: 22, spare: 20, bell: 20, cozy: 18, milk: 18, stars: 16, landing: 16, candy: 15,
+        bigpillow: 15, lost: 14, yumeutsutsu: 12, veil: 14, lullaby: 10, longdream: 10, feather: 9, lantern: 8 };
       return pri[id] ?? 1;
     },
     decide(g) {
@@ -128,7 +151,7 @@ function botScript() {
         else {
           const hp = R.light / this.maxLightOf(g);
           // aim: until its evolution is done it prefers the nodes that give rewards (battles) over events
-          const chasing = this.policy === 'aim' && !R.slots.weapon.some((w) => w.evo);
+          const chasing = this.policy === 'aim' && !this.target(R, true);
           const score = (n) => ({ rest: hp < 0.55 ? 50 : 5, elite: hp > 0.7 ? 30 : 2, battle: 20, event: chasing ? 8 : 15, shop: 18, boss: 100 }[n.type] ?? 0) + Math.random();
           pick = ch.slice().sort((a, b) => score(b) - score(a))[0];
         }
@@ -140,23 +163,29 @@ function botScript() {
         this.counts.reward++;
         const P = R.pending;
         const offers = P.offers.map((id) => this.U.getUpgrade(id));
-        const ok = offers.map((u, i) => [u, i]).filter(([u]) => this.Run.canTake(R, u) !== 'full' && this.Run.canTake(R, u) !== 'max');
-        let idx = -1;
+        const ok = offers.map((u, i) => [u, i]).filter(([u]) => this.Run.canTake(R, u) !== 'max');
+        let idx = -1, rep = -1;
         if (ok.length) {
-          if (rnd) idx = ok[Math.floor(Math.random() * ok.length)][1];
-          else idx = ok.sort((a, b) => this.permScore(R, b[0]) - this.permScore(R, a[0]))[0][1];
+          if (rnd) { const c = ok.filter(([u]) => this.Run.canTake(R, u) !== 'full'); if (c.length) idx = c[Math.floor(Math.random() * c.length)][1]; }
+          else {
+            const [u, i] = ok.sort((a, b) => this.permScore(R, b[0]) - this.permScore(R, a[0]))[0];
+            if (this.Run.canTake(R, u) !== 'full') idx = i;
+            else if (this.permScore(R, u) >= 100) { idx = i; rep = this.worstSlot(R); }
+          }
         }
-        const f = this.floorNow(g);
-        const res = g.takeReward(idx);
-        this.noteEvo(res, f);
+        // nothing worth taking: spend a sheep on a reroll (once per screen)
+        if (idx < 0 && !rnd && (R.sheep ?? 0) > 0 && !this._rerolled) { this._rerolled = true; if (g.rerollReward()) { this.rerolls.reward++; return; } }
+        this._rerolled = false;
+        g.takeReward(idx, rep);
         return;
       }
       if (st === 'shop') {
         this.counts.shop++;
         const node = R.map.find((n) => n.id === R.cur);
-        const okShop = (o) => !o.sold && o.cost !== 'give' && this.Run.canTake(R, this.U.getUpgrade(o.id)) !== 'full' && (o.cost !== 'light' || R.light > 60);
+        const okShop = (o) => !o.sold && o.cost !== 'give' && this.Run.canTake(R, this.U.getUpgrade(o.id)) !== 'full' && this.Run.canTake(R, this.U.getUpgrade(o.id)) !== 'max' && (o.cost !== 'light' || R.light > 60);
         let i = node.shop.findIndex(okShop);
-        if (this.policy === 'aim') { const j = node.shop.findIndex((o) => okShop(o) && this.onPath(R, this.U.getUpgrade(o.id))); if (j >= 0) i = j; }
+        if (!rnd) { const j = node.shop.findIndex((o) => okShop(o) && this.permScore(R, this.U.getUpgrade(o.id)) >= 100); if (j >= 0) i = j; }
+        if (i < 0 && !rnd && !node.shopRerolled && (R.sheep ?? 0) > 1 && g.rerollShop()) { this.rerolls.shop++; return; }
         if (i >= 0 && !this._shopped) { this._shopped = true; g.shopBuy(i); return; }
         this._shopped = false;
         g.shopLeave();
@@ -165,17 +194,11 @@ function botScript() {
       if (st === 'rest') {
         this.counts.rest++;
         const hp = R.light / this.maxLightOf(g);
-        const owned = ['weapon', 'passive'].flatMap((k) => R.slots[k].map((s, i) => [k, i, s]))
-          .filter(([k, i, s]) => s.lv < this.U.getUpgrade(s.id).maxLevel || this.Run.readyEvolutions(R).some((e) => e.base === s.id));
-        const evo = owned.find(([k, i, s]) => this.Run.readyEvolutions(R).some((e) => e.base === s.id));
-        const path = this.policy === 'aim' && owned.find(([k, i, s]) => s.id === this.target(R) && !s.evo);
-        const healAt = this.policy === 'aim' && (evo || path) ? 0.35 : 0.6;
-        if (R.pending?.kind !== 'pickOwned' && (hp < healAt || !owned.length)) { g.restHeal(); return; }
+        const owned = R.slots.passive.map((s, i) => ['passive', i, s]).filter(([k, i, s]) => s.lv < this.U.getUpgrade(s.id).maxLevel);
+        if (R.pending?.kind !== 'pickOwned' && (hp < 0.6 || !owned.length)) { g.restHeal(); return; }
         if (!owned.length) { g.completeNode(); return; }
-        const [k, i] = evo || path || owned.sort((a, b) => this.prio(b[2].id) - this.prio(a[2].id))[0];
-        const f = this.floorNow(g);
-        const res = g.restUpgrade(k, i);
-        this.noteEvo(res, f);
+        const [k, i] = owned.sort((a, b) => this.prio(b[2].id) - this.prio(a[2].id))[0];
+        g.restUpgrade(k, i);
         return;
       }
       if (st === 'event') {
@@ -194,31 +217,32 @@ function botScript() {
       this.evos.push(res.evolved.id);
       this.evoFloors.push(f);
     },
-    // aim: the わざ whose evolution it commits to (the first one it owns; re-picks if that one evolved or was lost,
-    // and follows another path only when that one is strictly closer — the path the reward screen keeps offering)
-    target(R) {
-      const paths = this.Run.evoPaths(R).filter((p) => p.slot.id !== 'charge');   // ためぎゅっ is being reworked: never aim for it
-      const cur = paths.find((p) => p.slot.id === this.aimTarget);
-      const best = paths.sort((a, b) => a.left - b.left)[0];
-      if (!cur || (best && best.left < cur.left)) this.aimTarget = best?.slot.id ?? null;
-      return this.aimTarget;
+    // aim: the わざ whose evolution it commits to = the one whose partner おまもり it holds (the reward screen keeps
+    // offering the partner of the わざ it used most); without one yet, its favourite わざ so far
+    target(R, heldOnly = false) {
+      const held = Object.keys(this.U.EVO_OF).filter((id) => this.Run.slotOf(R, this.U.EVO_OF[id].partner));
+      const use = R.weaponUse || {};
+      if (held.length) return held.sort((a, b) => (use[b] || 0) - (use[a] || 0))[0];
+      if (heldOnly) return null;
+      return this.aimFor || Object.keys(use).sort((a, b) => use[b] - use[a])[0] || null;
     },
-    onPath(R, u) {
-      const t = this.target(R);
-      if (u.rarity === 'evolution') return true;
-      if (!t) return u.kind === 'weapon' && u.id !== 'charge';
-      return u.id === t || this.U.EVO_OF[t]?.partner === u.id;
-    },
-    // a player who reads the evolution hints: level owned weapons, grab partners of owned weapons
+    // おまもり: a player who reads the evolution hints takes the partner of the わざ they like
     permScore(R, u) {
-      if (u.rarity === 'evolution') return 999;
-      if (this.policy === 'aim' && this.onPath(R, u)) return 500 + this.prio(u.id);
       let s = this.prio(u.id);
       const own = this.Run.slotOf(R, u.id);
-      if (own) s += u.kind === 'weapon' ? 30 : 10;
-      if (R.slots.weapon.some((w) => this.U.EVO_OF[w.id]?.partner === u.id && !w.evo)) s += 35;
-      if (u.kind === 'weapon' && !own && R.slots.weapon.length >= 2) s -= 40;   // focus
+      if (own) s += 10;
+      const use = R.weaponUse || {};
+      const partnerOf = (this.U.EVO_PARTNER_OF[u.id] || []).map((e) => e.base);
+      if (this.policy === 'aim') {
+        if (R.pending?.pin === u.id && !this.target(R, true)) s += 500;
+        if (partnerOf.includes(this.target(R))) s += 500;
+      } else if (partnerOf.some((b) => (use[b] || 0) >= 3)) s += 100;
       return s;
+    },
+    worstSlot(R) {
+      let w = 0, ws = 1e9;
+      R.slots.passive.forEach((sl, i) => { const sc = this.permScore(R, this.U.getUpgrade(sl.id)) - (this.U.EVO_PARTNER_OF[sl.id] ? 0 : 5); if (sc < ws) { ws = sc; w = i; } });
+      return w;
     },
     // Steering: repel from enemies/bullets, orbit around threats, dash into clusters.
     think(g, frame) {
@@ -288,10 +312,10 @@ function botScript() {
       // dash target: the point along which most enemies lie within dash range
       const minCharges = this.policy === 'aggro' ? 1 : (fl > 1.2 ? 1 : 2);
       if (p.dashCharges >= minCharges && !p.dashing && frame % 6 === 0) {
-        const R = p.stats.dashRange, half = p.stats.dashWidth / 2;
+        const R = Math.max(this.V.dashRadii(p, g).rx, this.V.dashRadii(p, g).ry), half = p.stats.dashWidth / 2;
         let best = null, bs = 0;
         const cand = [];
-        for (const e of g.enemies) { if (!e.dead && (e.x - p.x) ** 2 + (e.y - p.y) ** 2 < (R + 40) ** 2) cand.push(e); }
+        for (const e of g.enemies) { if (!e.dead && (e.x - p.x) ** 2 + (e.y - p.y) ** 2 < (R + 40) ** 2 && this.V.inView(g, e.x, e.y, 20)) cand.push(e); }
         // players aim at the boss on purpose: put it first in the candidate list
         const big = g.boss || (g.director?.elite && !g.director.elite.dead ? g.director.elite : null);
         if (big && (big.x - p.x) ** 2 + (big.y - p.y) ** 2 < (R + big.r) ** 2) cand.unshift(big);
@@ -303,7 +327,7 @@ function botScript() {
           let score = 0;
           for (const e of cand) {
             const rx = e.x - p.x, ry = e.y - p.y, along = rx * ux + ry * uy;
-            if (along < -10 || along > R + e.r) continue;
+            if (along < -10 || along > this.V.reachAlong(p, g, ux, uy) + e.r) continue;
             const perp = Math.abs(rx * uy - ry * ux);
             if (perp < half + e.r) score += e.isBoss || e.elite ? 6 : 1;
           }
@@ -315,18 +339,44 @@ function botScript() {
           if (human) { best += (Math.random() - 0.5) * (casual ? 1.0 : 0.5); this.humanCd = casual ? 0.8 : 0.45; }
           const sx = g.width / 2 + Math.cos(best) * R, sy = g.height / 2 + Math.sin(best) * R;
           // mouse is in screen coords; camera lags slightly so compute via worldToScreen
-          const s = g.worldToScreen(p.x + Math.cos(best) * R, p.y + Math.sin(best) * R);
+          const RR = this.V.reachAlong(p, g, Math.cos(best), Math.sin(best));
+          const s = g.worldToScreen(p.x + Math.cos(best) * RR, p.y + Math.sin(best) * RR);
           inp.mouse.x = s.x; inp.mouse.y = s.y; inp.mouse.clicked = true;
           this.dashes++; this.dashHits += bs;
           void sx; void sy;
         }
       }
     },
+    // special move: fire when ready and a big target (or a crowd) is on screen
+    special(g) {
+      const S = g.special;
+      if (!this.useSpecial || !S || S.gauge < 100 || g.player.dashing) return;
+      const vis = g.enemies.filter((e) => !e.dead && this.V.inView(g, e.x, e.y, 0));
+      const big = vis.some((e) => e.isBoss || e.elite);
+      if (big || vis.length >= 25) {
+        const r = g.useSpecial();
+        if (r === 'fired') { this.sp.casts++; this.plan = new Map(); }
+      }
+    },
+    // the timing tap: each ring gets one press at (perfect time + gaussian error); casual forgets half the time
+    timing(g, dt) {
+      const A = g.special.active;
+      this.plan ||= new Map();
+      for (const r of A.rings) {
+        if (r.grade) { if (!r._noted) { r._noted = true; this.sp.grades[r.grade]++; } continue; }
+        if (!this.plan.has(r)) {
+          const forget = this.policy === 'casual' && Math.random() < 0.5;
+          const n = Math.sqrt(-2 * Math.log(Math.random() + 1e-9)) * Math.cos(2 * Math.PI * Math.random());
+          this.plan.set(r, forget ? Infinity : r.t0 + this.SP.RING_T + n * this.sigma);
+        }
+        if (A.t + dt >= this.plan.get(r)) { g.input.presses.push(performance.now()); this.plan.set(r, Infinity); }
+      }
+    },
     run(frames, maxT) {
       const g = window.__game;
       const dt = 1 / 60;
       for (let f = 0; f < frames; f++) {
-        if (g.state === 'levelup') this.choose(g);
+        for (let k = 0; k < 12 && g.state === 'levelup'; k++) this.choose(g);
         if (['map', 'reward', 'shop', 'rest', 'event'].includes(g.state)) { this.closeBattle(g); this.decide(g); continue; }
         if (g.state !== 'playing') { this.closeBattle(g); break; }
         if (g.battle && (!this.cur || this.cur.b !== g.battle)) {
@@ -336,7 +386,8 @@ function botScript() {
         if (this.cur && !this.cur.b.cleared) this.cur.t = g.time;
         if (g.boss && this.bossHits0 === undefined) this.bossHits0 = this.hitsTaken;
         this.patchEnemies(g);
-        this.think(g, f);
+        if (g.special?.active) this.timing(g, dt);
+        else { this.think(g, f); this.special(g); }
         g.update(dt);
         g.input.endFrame();
         if (g.time < 60) this.hits60 = this.hitsTaken;
@@ -364,6 +415,7 @@ function botScript() {
       const end = g.battle === c.b ? g : null;
       this.battles.push({ kind: c.kind, floor: c.floor, t: Math.round(c.t ?? 0), hp0: c.hp0, hp1: Math.round(end ? g.player.light : 0), max: Math.round(c.max), hits: this.hitsTaken - c.hits0,
         lv: end ? g.stats.level : null, levelups: this.counts.levelup - c.levelups0, kills: end ? g.stats.kills : null,
+        evo: Object.keys(g.upgradeLevels || {}).filter((id) => this.U.getUpgrade(id)?.rarity === 'evolution').length,
         bossTTK: c.kind === 'boss' && this.bossSpawnT != null && this.bossKillT != null ? Math.round(this.bossKillT - this.bossSpawnT) : null });
     },
     report() {
@@ -378,26 +430,31 @@ function botScript() {
         samples: this.samples, picks: this.picks, upgrades: g.upgradeLevels,
         battles: this.battles, counts: this.counts, evos: this.evos, decisions: this.decisions,
         runTime: Math.round(g.run?.stats?.time ?? 0), slots: g.run?.slots, evoFloors: this.evoFloors,
+        sp: this.sp, bossTaken: this.bossTaken, rerolls: this.rerolls, assisted: g.assisted || 0, sheep: g.run?.sheep,
       };
     },
   };
 }
 
 async function runOne(seed, policy) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const page = await browser.newPage({ viewport: VIEWPORT });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.stack || e)));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.addInitScript((seed) => {
     // seeded PRNG (mulberry32)
+    window.__ENV = seed.env; seed = seed.seed;
     let a = seed >>> 0;
     Math.random = function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
     window.requestAnimationFrame = () => 0; // the harness drives the loop
-  }, seed);
+  }, { seed, env: ENV });
   await page.goto(url);
   await page.waitForFunction(() => !!window.__game);
   await page.evaluate(botScript);
-  await page.evaluate(async () => { window.__bot.Run = await import('./src/run.js'); window.__bot.U = await import('./src/upgrades.js'); });
+  await page.evaluate(async () => {
+    window.__bot.Run = await import('./src/run.js'); window.__bot.U = await import('./src/upgrades.js');
+    window.__bot.V = await import('./src/view.js'); window.__bot.SP = await import('./src/special.js');
+  });
   await page.evaluate((pol) => window.__bot.setup(pol), policy);
   // optional screenshots of the first battles: SHOTS=20,40 SHOT_DIR=/some/dir (world seconds into each boss fight)
   for (let guard = 0; guard < 400; guard++) {
@@ -431,9 +488,10 @@ for (const pol of policies) {
     const last = r.battles[r.battles.length - 1];
     const end = r.state === 'victory' ? `WIN boss TTK ${last?.bossTTK}s` : r.state === 'gameover' ? `DIED in ${last?.kind}@floor${(last?.floor ?? 0) + 1} t${last?.t}` : `?${r.state}`;
     console.log(`[${pol} s${r.seed}] ${end} | battles ${r.battles.length} worldTime ${fmt(r.est.battle)} est.session ${fmt(r.est.total)} | kills ${r.kills} combo${r.maxCombo} evos ${r.evos.map((e, j) => `${e}@f${r.evoFloors[j]}`).join(',') || '-'}`);
-    console.log('   ' + r.battles.map((b) => `${b.kind[0].toUpperCase()}${b.floor + 1}:${b.t}s hp${b.hp0}->${b.hp1}/${b.max} lv${b.lv}`).join(' | '));
-    console.log('   path', r.decisions.join(','), ' menus', JSON.stringify(r.counts));
-    console.log('   build', ['weapon', 'passive'].map((k) => (r.slots?.[k] || []).map((s) => `${s.evo || s.id}${s.evo ? '' : s.lv}`).join(' ')).join(' / '));
+    console.log('   ' + r.battles.map((b) => `${b.kind[0].toUpperCase()}${b.floor + 1}:${b.t}s hp${b.hp0}->${b.hp1}/${b.max} up${b.levelups}${b.evo ? '★' : ''}`).join(' | '));
+    console.log('   path', r.decisions.join(','), ' menus', JSON.stringify(r.counts), ' rerolls', JSON.stringify(r.rerolls), ' sheep', r.sheep);
+    console.log('   おまもり', (r.slots?.passive || []).map((s) => `${s.id}${s.lv}`).join(' '), ' | last battle わざ', Object.entries(r.upgrades || {}).filter(([id]) => /^(spill|shower|pofu|mofu|trail|meteor|thud|lance|stack|evo_)/.test(id)).map(([id, lv]) => `${id}${lv}`).join(' '));
+    console.log('   special', JSON.stringify(r.sp), ' assisted dashes', r.assisted, ' boss-fight damage taken', JSON.stringify(r.bossTaken));
     console.log('   dmg', JSON.stringify(r.dmg));
     if (r.state === 'gameover') console.log('   hitSrc', JSON.stringify(r.hitSrc));
     if (r.errors.length) console.log('   ERRORS', r.errors.slice(0, 3));
@@ -460,6 +518,19 @@ for (const pol of policies) {
   const ttkOf = (list) => list.filter((r) => r.state === 'victory').map((r) => r.battles[r.battles.length - 1].bossTTK).filter((x) => x != null);
   const byEvo = {};
   for (const r of rs.filter((r) => r.state === 'victory')) for (const e of r.evos) (byEvo[e] ??= []).push(r.battles[r.battles.length - 1].bossTTK);
+  // decisions.md targets
+  const bossShare = rs.map((r) => { const t = Object.entries(r.dmg).filter(([k]) => k.startsWith('B:')).reduce((a, [, v]) => a + v, 0); return t ? (r.dmg['B:special'] || 0) / t : null; }).filter((x) => x != null);
+  const bodyShare = rs.map((r) => { const t = r.bossTaken.boss + r.bossTaken.other; return t ? r.bossTaken.boss / t : null; }).filter((x) => x != null);
+  const ups = all.filter((b) => b.kind === 'battle' && b.hp1 > 0).map((b) => b.levelups);
+  const upsAll = all.filter((b) => b.hp1 > 0 || b.kind === 'boss').map((b) => b.levelups);
+  const midBattles = all.filter((b) => b.floor >= 4 && (b.hp1 > 0 || b.kind === 'boss'));
+  // died before clearing an elite (in a normal battle or the first elite itself)
+  const firstElite = rs.filter((r) => { const l = r.battles[r.battles.length - 1]; return r.state === 'gameover' && l.kind !== 'boss' && !r.battles.slice(0, -1).some((b) => b.kind === 'elite' && b.hp1 > 0); });
+  console.log(`   targets: win ${Math.round(100 * wins.length / rs.length)}% | lost by first elite ${Math.round(100 * firstElite.length / rs.length)}%` +
+    ` | normal battle ${avg(by('battle').map((b) => b.t))}s | boss TTK ${avg(ttk)}s | special share of boss dmg ${Math.round(100 * avg(bossShare))}%` +
+    ` | boss body share of boss-fight dmg taken ${Math.round(100 * avg(bodyShare))}% | level-ups/normal battle ${avg(ups)} (all ${avg(upsAll)}, min ${Math.min(...ups)}, max ${Math.max(...ups)})` +
+    ` | battles from floor 5 with an evolution ${midBattles.filter((b) => b.evo).length}/${midBattles.length}` +
+    ` | timing ${JSON.stringify(rs.reduce((a, r) => { for (const k in r.sp.grades) a[k] = (a[k] || 0) + r.sp.grades[k]; return a; }, {}))}`);
   console.log(`   evolution: ${evoRuns.length}/${rs.length} runs (${Math.round(100 * evoRuns.length / rs.length)}%), of runs that reached the boss ${reachedEvo.length}/${reached.length}` +
     ` | first evo floor avg ${avg(firstF)} [${firstF.sort((a, b) => a - b).join(',')}] | evos per run avg ${avg(rs.map((r) => r.evos.length))}` +
     ` | boss TTK with evo avg ${avg(ttkOf(reachedEvo))}, without ${avg(ttkOf(reached.filter((r) => !r.evoFloors.length)))}` +

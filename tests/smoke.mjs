@@ -81,6 +81,60 @@ const flow = await page.evaluate(() => {
 console.log('run flow', JSON.stringify(flow));
 if (!flow.log.includes('reward') || !flow.log.includes('map') || !flow.saved || flow.path < 1) errors.push('run flow did not reach reward/map/save: ' + JSON.stringify(flow));
 
+// 一本指の新機能：必殺技（流れ星）・ねがえり・ひつじの引き直し・二段階の決定
+const feat = await page.evaluate(() => {
+  const g = window.__game, out = {};
+  g.newRun(7); g.chooseNode(g.choiceIds()[0]);
+  for (let i = 0; i < 180; i++) { g.input.keys.add('KeyD'); g.update(1 / 60); } // 動いているあいだだけ時間が流れる
+  g.input.keys.clear();
+  // 必殺技：ゲージを満たして発動 → 3 つ目の鈴の時刻に押す
+  for (let k = 0; k < 12; k++) {   // 画面に悪夢がいなければ、もう少しうろうろしてから
+    g.special.gauge = 100;
+    out.fired = g.useSpecial();
+    if (out.fired === 'fired' || out.fired === 'queued') break;
+    for (let i = 0; i < 60; i++) { g.input.keys.add(i % 120 < 60 ? 'KeyW' : 'KeyA'); g.player.light = Math.max(g.player.light, 60); g.update(1 / 60); }
+    g.input.keys.clear();
+  }
+  for (let i = 0; i < 5; i++) g.update(1 / 60);
+  out.active = !!g.special.active;
+  const A = g.special.active;
+  if (A) {
+    const r0 = A.rings[0];
+    const pressAt = r0.t0 + 0.8; // RING_T
+    for (let i = 0; i < 400 && g.special.active; i++) {
+      if (Math.abs(g.special.active.t - pressAt) < 1 / 120 + 1e-6 || (g.special.active.t > pressAt && !r0.grade)) g.input.presses.push(performance.now());
+      g.update(1 / 60);
+    }
+  }
+  out.grades = { ...g.special.grades };
+  out.specialDone = !g.special.active && g.state === 'playing';
+  // ねがえり：レベルアップを開いて引き直す
+  g.levelUpQueue = 1; g.openLevelUp();
+  const before = g.pendingUpgrades.map((u) => u.id).join();
+  out.levelupState = g.state;
+  out.rerolled = g.rerollLevelUp();
+  out.rerolledAgain = g.rerollLevelUp(); // 1 戦に 1 回まで
+  out.changed = before !== g.pendingUpgrades.map((u) => u.id).join();
+  g.chooseUpgrade(0);
+  // ごほうび：ひつじで引き直し、二段階の決定（1 回目のタップは えらぶだけ）
+  g.openReward(1);
+  const sheep0 = g.run.sheep;
+  out.rewardRerolled = g.rerollReward();
+  out.sheepSpent = sheep0 - g.run.sheep;
+  const ru = g.ui.runUI;
+  const n0 = g.run.slots.passive.length;
+  ru.tapReward(0);
+  out.afterFirstTap = g.state;
+  ru.tapReward(0);
+  out.afterSecondTap = g.state;
+  out.took = g.run.slots.passive.length > n0 || g.state !== 'reward';
+  return out;
+});
+console.log('features', JSON.stringify(feat));
+if (!feat.fired || !feat.active || !feat.specialDone || feat.grades.perfect + feat.grades.good + feat.grades.ok < 1) errors.push('special move failed: ' + JSON.stringify(feat));
+if (feat.levelupState !== 'levelup' || !feat.rerolled || feat.rerolledAgain || !feat.changed) errors.push('ねがえり failed: ' + JSON.stringify(feat));
+if (!feat.rewardRerolled || feat.sheepSpent !== 1 || feat.afterFirstTap !== 'reward' || !feat.took) errors.push('reward reroll / two-step confirm failed: ' + JSON.stringify(feat));
+
 const summary = await page.evaluate(() => {
   const g = window.__game;
   return { state: g.state, floor: g.run?.path.length, battles: g.run?.stats.battles, time: +g.time.toFixed(1), level: g.stats.level, kills: g.stats.kills, enemies: g.enemies.length, light: Math.round(g.player.light), upgrades: g.upgradeLevels };
