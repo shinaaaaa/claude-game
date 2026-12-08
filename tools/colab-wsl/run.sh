@@ -7,6 +7,7 @@
 #   ./tools/colab-wsl/run.sh status  # いまの状態と作業録の末尾
 #   ./tools/colab-wsl/run.sh log     # 作業録を流し見する（Ctrl+C で抜ける。ワーカーは止まりません）
 #   ./tools/colab-wsl/run.sh token   # GitHub トークンを入れ直す
+#   ./tools/colab-wsl/run.sh usage   # Colab のコンピューティング ユニットの残りと 1 時間あたりの消費
 #
 # GPU は一度確保したら、ワーカーが落ちても・再起動の指示が来ても・この画面を閉じても、確保したまま使い回します。
 # 返却するのは「run.sh stop」か、Claude からの停止の指示のときだけです。
@@ -417,6 +418,10 @@ cmd_status() {
     echo "--- いまの様子 ---"
     awk -F'\t' '{ printf "%s（%s）: %s\n", $1, $2, $3 }' "$NOW"
   fi
+  if [[ "${NEMU_DRY_RUN:-0}" != 1 ]] && command -v colab >/dev/null 2>&1; then
+    echo "--- コンピューティング ユニット ---"
+    timeout 30 colab usage 2>/dev/null || echo "（取得できませんでした）"
+  fi
   [[ -f "$WORKLOG" ]] && { echo "--- 作業録の末尾（$WORKLOG）---"; tail -n 25 "$WORKLOG"; }
 }
 
@@ -427,6 +432,7 @@ case "${1:-run}" in
   status)    cmd_status ;;
   log)       touch "$WORKLOG"; tail -n 40 -f "$WORKLOG" ;;
   token)     save_token ;;
+  usage)     need_cli; colab usage ;;
   -h|--help|help) sed -n '2,16p' "$SELF" ;;
-  *) echo "使い方: $SELF [setup|run|stop|status|log|token]" >&2; exit 2 ;;
+  *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage]" >&2; exit 2 ;;
 esac
