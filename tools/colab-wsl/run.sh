@@ -18,6 +18,7 @@
 #   ./tools/colab-wsl/run.sh pull <id>     # Drive からジョブの結果を取り出す（自動で復号。~/nemu-lab-out/<id>）
 #   ./tools/colab-wsl/run.sh preview <id>  # GitHub の暗号化された縮小版を復号して取り出す
 #   ./tools/colab-wsl/run.sh job <id>      # 暗号化された注文（jobs/<id>.json.age）の中身を表示
+#   ./tools/colab-wsl/run.sh gallery       # 生成画像すべての一覧（採用・不採用・理由）を ~/nemu-lab-out/gallery.html に作る
 #
 # 画像・プロンプト・注文の中身は Google Drive の暗号化領域（rclone の remote「nemucrypt」）にだけ保存します。
 # GitHub（公開）にはプロンプト抜きの記録と、age で暗号化した縮小版だけが載ります。
@@ -335,6 +336,24 @@ cmd_preview() {
   fetch_age "results/$1/preview.tar.age" | tar -x -C "$d" && echo "縮小版を取り出しました: $d"
 }
 
+cmd_gallery() {
+  command -v age >/dev/null 2>&1 || { echo "age が入っていません（sudo apt install -y age）。"; exit 1; }
+  [[ -s "$AGE_KEY" ]] || { echo "age の鍵がありません: $AGE_KEY"; exit 1; }
+  local d="$STATE_DIR/lab"
+  echo "nemu-lab の最新を取得しています…"
+  if [[ -d "$d/.git" ]]; then
+    git -C "$d" fetch -q --depth 1 origin nemu-lab && git -C "$d" reset -q --hard FETCH_HEAD || exit 1
+  else
+    rm -rf "$d"; git clone -q --depth 1 --branch nemu-lab "$LAB_REPO_URL" "$d" || exit 1
+  fi
+  mkdir -p "$OUT_DIR"
+  python3 "$REPO_DIR/tools/nemu_gallery.py" --lab "$d" --key "$AGE_KEY" --out "$OUT_DIR" || exit 1
+  if command -v wslpath >/dev/null 2>&1; then
+    echo "Windows のブラウザで開く: $(wslpath -w "$OUT_DIR/gallery.html")"
+  fi
+  echo "（プロンプト入りの手元用ファイルです。外に出さないでください）"
+}
+
 cmd_job() { valid_id "${1:-}"; fetch_age "jobs/$1.json.age"; echo; }
 
 cmd_archive() {
@@ -602,6 +621,7 @@ case "${1:-run}" in
   pull)      cmd_pull "${2:-}" ;;
   preview)   cmd_preview "${2:-}" ;;
   job)       cmd_job "${2:-}" ;;
-  -h|--help|help) sed -n '2,26p' "$SELF" ;;
+  gallery)   cmd_gallery ;;
+  -h|--help|help) sed -n '2,27p' "$SELF" ;;
   *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage|api-pass|api|api-off|hash|secure-check|pubkey|archive|pull|preview|job]" >&2; exit 2 ;;
 esac
