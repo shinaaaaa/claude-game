@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """ネム画像ラボの生成画像をすべて一覧できる HTML を作る（手元で見る用）。
 
-  python3 tools/nemu_gallery.py --lab <nemu-lab の clone> --key <age の秘密鍵> --out ~/nemu-lab-out
+  python3 tools/nemu_gallery.py --lab <nemu-lab の clone> --key <age の秘密鍵> --out ~/nemu-lab-out [--serve 8765]
 
 - results/<id>/preview.tar.age（age で暗号化した縮小版）を復号して <out>/preview/<id>/ に展開する。
   展開済みで .age が変わっていないジョブは飛ばす。
 - reviews.json.age（採用・不採用・理由・判断基準）を復号して読む。無ければ全部「未確認」。
 - <out>/gallery.html を書く。プロンプト入りなので、手元から外に出さないこと。
-- 原寸は「run.sh pull <id>」で <out>/<id>/ に取り出してあれば、拡大表示からリンクする。
+- 原寸は「run.sh pull <id>」で <out>/<id>/ に取り出してあれば、拡大表示に原寸を出す。
+- --serve を付けると、手元だけで見られるサーバー（127.0.0.1）を立てる。ページでジョブを選んで
+  原寸の取り出し（rclone copy <crypt>:results/<id>）を実行でき、終わるとページを作り直す。
+  サーバーは起動ごとに作る合言葉（トークン）付きの依頼しか受け付けない。
 
 復号には age コマンドを使う（無ければ Python の pyrage）。標準ライブラリだけで動く。
 """
-import argparse, hashlib, html, io, json, os, re, shutil, subprocess, sys, tarfile
+import argparse, hashlib, html, http.server, io, json, os, re, secrets, shutil, subprocess, sys, tarfile, threading
 
 ID_RE = re.compile(r"[\w-]+")
 SAFE_NAME = re.compile(r"[\w.-]+\.(webp|jpg|png|json)")
@@ -87,12 +90,8 @@ def image_status(review, n):
     return "reject", False, review.get("others") or review.get("default_other_reason") or "同じ注文の他の候補を優先", ["relative"]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--lab", required=True, help="nemu-lab ブランチの clone")
-    ap.add_argument("--key", required=True, help="age の秘密鍵ファイル")
-    ap.add_argument("--out", required=True, help="出力先（gallery.html と preview/ を置く）")
-    a = ap.parse_args()
+def build(a, api=None):
+    """gallery.html を書く。api はサーバー経由のとき {"token": ...}。(ジョブ数, エラー) を返す。"""
     out = os.path.expanduser(a.out)
     os.makedirs(os.path.join(out, "preview"), exist_ok=True)
 
@@ -161,11 +160,12 @@ def main():
             "params": {k: full.get(k) for k in ("mode", "width", "height", "steps", "cfg", "scheduler",
                                                 "strength", "model", "gpu", "finished") if full.get(k) is not None},
             "init": job.get("init") or full.get("init") or "",
+            "pulled": bool(images) and all(im["orig"] for im in images),
             "images": images,
         })
 
     crit = [c if len(c) == 3 else [c[0], c[0], c[1]] for c in reviews.get("criteria", [])]
-    data = {"criteria": crit, "jobs": jobs}
+    data = {"criteria": crit, "jobs": jobs, "api": api}
     page = TEMPLATE.replace("/*DATA*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
     with open(os.path.join(out, "gallery.html"), "w", encoding="utf-8") as f:
         f.write(page)
@@ -173,7 +173,131 @@ def main():
     print(f"ジョブ {len(jobs)} 件・画像 {n_img} 枚（新しく展開: {new} 件） → {os.path.join(out, 'gallery.html')}")
     for e in errors:
         print("  復号できませんでした:", e, file=sys.stderr)
-    return 1 if errors and not jobs else 0
+    return len(jobs), errors
+
+
+class Puller:
+    """原寸の取り出しを1件ずつ順に行う（同時に1本だけ）。"""
+    def __init__(self, a):
+        self.a, self.lock = a, threading.Lock()
+        self.state = {"running": False, "queue": [], "current": None, "done": [], "failed": {}, "rebuilt": 0}
+
+    def add(self, ids):
+        with self.lock:
+            q = self.state["queue"]
+            for i in ids:
+                if i not in q and i != self.state["current"]:
+                    q.append(i)
+            if not self.state["running"]:
+                self.state.update(running=True, done=[], failed={})
+                threading.Thread(target=self._run, daemon=True).start()
+
+    def snapshot(self):
+        with self.lock:
+            return json.loads(json.dumps(self.state))
+
+    def _run(self):
+        out = os.path.expanduser(self.a.out)
+        while True:
+            with self.lock:
+                if not self.state["queue"]:
+                    self.state["current"] = None; break
+                jid = self.state["queue"].pop(0); self.state["current"] = jid
+            print(f"[取り出し] {jid} …", flush=True)
+            r = subprocess.run(["rclone", "copy", f"{self.a.crypt}:results/{jid}", os.path.join(out, jid),
+                                "--transfers", "4"], capture_output=True, text=True)
+            with self.lock:
+                if r.returncode == 0:
+                    self.state["done"].append(jid)
+                else:
+                    self.state["failed"][jid] = (r.stderr.strip().splitlines() or ["rclone が失敗しました"])[-1][:300]
+            print(f"[取り出し] {jid} {'完了' if r.returncode == 0 else '失敗'}", flush=True)
+        try:
+            build(self.a, api=self.api)
+        except Exception as e:
+            print("ページを作り直せませんでした:", e, file=sys.stderr)
+        with self.lock:
+            self.state["running"] = False; self.state["rebuilt"] += 1
+
+
+def serve(a, port):
+    token = secrets.token_urlsafe(24)
+    out = os.path.expanduser(a.out)
+    puller = Puller(a); puller.api = {"token": token}
+    build(a, api=puller.api)
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class H(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, directory=out, **kw)
+
+        def log_message(self, *args):
+            pass
+
+        def _ok_host(self):
+            return self.headers.get("Host", "") in allowed_hosts
+
+        def _json(self, code, obj):
+            b = json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+        def do_GET(self):
+            if not self._ok_host():
+                return self.send_error(403)
+            if self.path in ("/", "/index.html"):
+                self.path = "/gallery.html"
+            if self.path == "/api/status":
+                return self._json(200, puller.snapshot())
+            return super().do_GET()
+
+        def end_headers(self):
+            if self.path.endswith(".html"):
+                self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def do_POST(self):
+            if not self._ok_host() or self.headers.get("X-Nemu-Token") != token:
+                return self._json(403, {"error": "許可されていない依頼です"})
+            if self.path != "/api/pull":
+                return self._json(404, {"error": "not found"})
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                ids = json.loads(self.rfile.read(min(n, 65536)))["ids"]
+                if not isinstance(ids, list) or not ids or len(ids) > 500:
+                    raise ValueError
+                res = os.path.join(a.lab, "results")
+                for i in ids:
+                    if not isinstance(i, str) or not ID_RE.fullmatch(i) or not os.path.isdir(os.path.join(res, i)):
+                        raise ValueError
+            except Exception:
+                return self._json(400, {"error": "ジョブ番号の指定が正しくありません"})
+            puller.add(ids)
+            return self._json(200, puller.snapshot())
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    print(f"ブラウザで開いてください: http://localhost:{port}/   （止めるときは Ctrl+C）", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n止めました。")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lab", required=True, help="nemu-lab ブランチの clone")
+    ap.add_argument("--key", required=True, help="age の秘密鍵ファイル")
+    ap.add_argument("--out", required=True, help="出力先（gallery.html と preview/ を置く）")
+    ap.add_argument("--serve", type=int, metavar="PORT", help="手元用サーバーを立てて、ページから原寸を取り出せるようにする")
+    ap.add_argument("--crypt", default="nemucrypt", help="rclone の crypt remote の名前（既定 nemucrypt）")
+    a = ap.parse_args()
+    if a.serve:
+        return serve(a, a.serve)
+    n, errors = build(a)
+    return 1 if errors and not n else 0
 
 
 TEMPLATE = r"""<!DOCTYPE html>
@@ -192,6 +316,16 @@ h1{font-size:17px;margin:0 8px 0 0;display:inline-block}
 .chip.on{background:#4b3f78;border-color:#7d6bd0}
 .chip .c{color:var(--sub);margin-left:4px}
 .chip.k{border-style:dashed}
+.pbtn{background:#2f2a40;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 10px;font-size:13px;cursor:pointer}
+.pbtn.go{background:#3d6b55;border-color:#4cc38a}
+.pbtn:disabled{opacity:.45;cursor:default}
+.pst{font-size:13px;color:var(--sub)}
+.pst.err{color:var(--reject)}
+.pk{display:flex;gap:4px;align-items:center;font-size:12px;color:var(--sub);margin-left:auto;cursor:pointer}
+.tag.have{color:#9fe0bf}
+#cmdbox{display:none;margin-top:6px;gap:6px;align-items:center;flex-wrap:wrap}
+#cmdbox.on{display:flex}
+#cmdbox code{background:#15131c;border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:12px;word-break:break-all}
 .chip.k.on{background:#6b3a46;border-color:#e5636b;border-style:solid}
 .kt{display:inline-block;font-size:11px;border-radius:4px;padding:0 5px;margin:0 3px 2px 0;background:#3a2530;color:#f0b3b7}
 .kt.rel{background:#2f2a40;color:var(--sub)}
@@ -240,6 +374,15 @@ details.crit dd{margin:0;color:var(--sub)}
  <div class="row" id="fstat"></div>
  <div class="row" id="fcat"></div>
  <div class="row" id="fcrit"></div>
+ <div class="row" id="pullbar">
+  <span class="t" style="color:var(--sub);font-size:13px">原寸の取り出し:</span>
+  <span>選択 <b id="selN">0</b> 件</span>
+  <button class="pbtn" id="pAll">表示中のジョブを全部選ぶ</button>
+  <button class="pbtn" id="pNone">選択を外す</button>
+  <button class="pbtn go" id="pGo">選んだジョブの原寸を取り出す</button>
+  <span id="pStat" class="pst"></span>
+ </div>
+ <div id="cmdbox"><span class="pst">このページはファイルとして開かれているため、ここからは実行できません。WSL で次を実行してください（「run.sh gallery」で開いたページなら、ボタンだけで取り出せます）:</span><code id="cmd"></code><button class="pbtn" id="cpy">コピー</button></div>
  <div class="row">
   <input type="search" id="q" placeholder="理由・ラベル・プロンプトで絞り込み" size="30">
   <input type="text" id="range" placeholder="ジョブ番号 例: 427-480" size="14">
@@ -262,6 +405,8 @@ const DATA=/*DATA*/null;
 const ST={adopt:"採用",reject:"不採用",unreviewed:"未確認"};
 const CATS=["ネム","サブキャラ","敵","ボス","背景","イベントCG","アイコン","その他"];
 const S={stat:new Set(),cat:new Set(),crit:new Set(),q:"",range:null,star:false,cut:false,order:"asc"};
+const PICK=new Set();
+let shownJobs=[];
 const CN={};for(const [id,name] of (DATA.criteria||[]))CN[id]=name;
 const ktags=im=>(im.crit||[]).map(k=>`<span class="kt ${k==="relative"?"rel":""}">${esc(CN[k]||k)}</span>`).join("");
 const $=s=>document.querySelector(s);
@@ -281,20 +426,47 @@ function imMatch(j,im){if(S.stat.size&&!S.stat.has(im.status))return false;
  if(S.crit.size&&!(im.crit||[]).some(k=>S.crit.has(k)))return false;if(S.star&&!im.star)return false;
  if(S.q){const hay=(im.reason+" "+j.label+" "+j.group+" "+j.job_reason+" "+j.note+" "+j.prompt+" "+j.cat).toLowerCase();if(!S.q.toLowerCase().split(/\s+/).every(w=>hay.includes(w)))return false}
  return true}
-function render(){flat=[];const out=[];const jobs=S.order==="asc"?DATA.jobs:[...DATA.jobs].reverse();
+function render(){flat=[];shownJobs=[];const out=[];const jobs=S.order==="asc"?DATA.jobs:[...DATA.jobs].reverse();
  for(const j of jobs){if(!jobMatch(j))continue;
   if(!j.ok){if(!S.stat.size&&!S.q&&!S.star&&!S.cat.size)out.push(`<div class="job"><div class="jh"><span class="jid">#${esc(j.id)}</span><span class="err">失敗: ${esc(j.error)}</span></div></div>`);continue}
-  const ims=j.images.filter(im=>imMatch(j,im));if(!ims.length)continue;
+  const ims=j.images.filter(im=>imMatch(j,im));if(!ims.length)continue;shownJobs.push(j);
   const cells=ims.map(im=>{const i=flat.push([j,im])-1;const src=(S.cut&&im.cut)||im.src||im.cut;
    return `<div class="cell ${im.status}" data-i="${i}" title="${esc(ST[im.status]+(im.reason?"："+im.reason:""))}">
     <img loading="lazy" src="${esc(src)}" alt=""><span class="b">#${im.n}</span>${im.star?'<span class="s">★</span>':""}
     <div class="r">${im.crit&&im.crit.length?ktags(im):esc(ST[im.status])}${im.reason?" "+esc(im.reason):""}</div></div>`}).join("");
   out.push(`<div class="job"><div class="jh"><span class="jid">#${esc(j.id)}</span><span class="tag">${esc(j.cat)}</span>
    ${j.group?`<span class="tag">${esc(j.group)}</span>`:""}${j.label?`<span>${esc(j.label)}</span>`:""}
-   ${j.reviewed?"":'<span class="tag">未確認</span>'}${j.revised?`<span class="tag" style="color:#ffd257">${esc(j.revised)}</span>`:""}${j.params.mode==="img2img"?'<span class="tag">img2img</span>':""}</div>
+   ${j.reviewed?"":'<span class="tag">未確認</span>'}${j.pulled?'<span class="tag have">原寸あり</span>':""}${j.revised?`<span class="tag" style="color:#ffd257">${esc(j.revised)}</span>`:""}${j.params.mode==="img2img"?'<span class="tag">img2img</span>':""}
+   <label class="pk"><input type="checkbox" class="pkc" data-j="${esc(j.id)}" ${PICK.has(j.id)?"checked":""}>${j.pulled?"原寸を取り直す":"原寸を取り出す"}</label></div>
    ${j.job_reason?`<div class="jr">${esc(j.job_reason)}</div>`:""}${j.note?`<div class="jn">${esc(j.note)}</div>`:""}
    <div class="pr" title="${esc(j.prompt)}">${esc(j.prompt)}</div><div class="grid">${cells}</div></div>`)}
- $("#list").innerHTML=out.join("")||'<div class="empty">条件に合う画像がありません</div>'}
+ $("#list").innerHTML=out.join("")||'<div class="empty">条件に合う画像がありません</div>';pickUI()}
+function pickUI(){$("#selN").textContent=PICK.size;$("#pGo").disabled=!PICK.size||busy;
+ const ids=[...PICK].sort();$("#cmd").textContent="./tools/colab-wsl/run.sh pull "+ids.join(" ");
+ if(!DATA.api&&!ids.length)$("#cmdbox").classList.remove("on")}
+let busy=false,lastRebuilt=null;
+function saveView(){sessionStorage.setItem("nemuView",JSON.stringify({stat:[...S.stat],cat:[...S.cat],crit:[...S.crit],q:S.q,range:$("#range").value,
+ star:S.star,cut:S.cut,order:S.order,y:scrollY,size:$("#size").value}))}
+function loadView(){try{const v=JSON.parse(sessionStorage.getItem("nemuView")||"null");if(!v)return 0;sessionStorage.removeItem("nemuView");
+ v.stat.forEach(k=>S.stat.add(k));v.cat.forEach(k=>S.cat.add(k));v.crit.forEach(k=>S.crit.add(k));
+ S.q=v.q;$("#q").value=v.q;$("#range").value=v.range;S.range=parseRange(v.range);S.star=v.star;$("#starOnly").checked=v.star;
+ S.cut=v.cut;$("#showCut").checked=v.cut;S.order=v.order;$("#order").value=v.order;$("#size").value=v.size;
+ document.documentElement.style.setProperty("--th",v.size+"px");return v.y}catch(e){return 0}}
+function showStat(st){const el=$("#pStat");el.classList.remove("err");
+ if(st.running){const rest=st.queue.length;el.textContent=`取り出し中: ${st.current||"…"}（残り ${rest} 件・完了 ${st.done.length} 件）`;return}
+ const f=Object.entries(st.failed||{});
+ if(f.length){el.classList.add("err");el.textContent="取り出せなかったジョブ: "+f.map(([k,v])=>k+"（"+v+"）").join("、")}
+ else if(st.done&&st.done.length)el.textContent=`取り出し完了: ${st.done.length} 件`}
+async function poll(){try{const r=await fetch("/api/status",{cache:"no-store"});const st=await r.json();
+ if(lastRebuilt===null)lastRebuilt=st.rebuilt;showStat(st);busy=st.running;pickUI();
+ if(st.running){setTimeout(poll,1500);return}
+ if(st.rebuilt!==lastRebuilt){PICK.clear();saveView();location.reload()}}catch(e){$("#pStat").textContent="サーバーに接続できません（run.sh gallery が止まっているかもしれません）";$("#pStat").classList.add("err")}}
+async function pull(){const ids=[...PICK].sort();if(!ids.length)return;
+ if(!DATA.api){$("#cmdbox").classList.add("on");pickUI();return}
+ busy=true;pickUI();$("#pStat").textContent="依頼しています…";
+ try{const r=await fetch("/api/pull",{method:"POST",headers:{"Content-Type":"application/json","X-Nemu-Token":DATA.api.token},body:JSON.stringify({ids})});
+  const st=await r.json();if(!r.ok)throw new Error(st.error||r.status);showStat(st);setTimeout(poll,1000)}
+ catch(e){busy=false;pickUI();$("#pStat").textContent="依頼できませんでした: "+e.message;$("#pStat").classList.add("err")}}
 let cur=-1,mcut=false;
 function openM(i){cur=i;const [j,im]=flat[i];
  const useCut=mcut&&(im.cut||im.orig_cut);
@@ -321,7 +493,12 @@ function openM(i){cur=i;const [j,im]=flat[i];
  const mc=$("#mcut");if(mc)mc.onclick=()=>{mcut=!mcut;openM(cur)}}
 function step(d){if(!flat.length)return;openM((cur+d+flat.length)%flat.length)}
 function closeM(){$("#modal").classList.remove("on");cur=-1}
-document.addEventListener("click",e=>{const c=e.target.closest(".chip");
+document.addEventListener("change",e=>{if(e.target.classList.contains("pkc")){const id=e.target.dataset.j;e.target.checked?PICK.add(id):PICK.delete(id);pickUI()}});
+$("#pAll").onclick=()=>{for(const j of shownJobs)if(j.ok)PICK.add(j.id);render()};
+$("#pNone").onclick=()=>{PICK.clear();render()};
+$("#pGo").onclick=pull;
+$("#cpy").onclick=()=>{const t=$("#cmd").textContent;(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>$("#cpy").textContent="コピーしました",()=>{const r=document.createRange();r.selectNodeContents($("#cmd"));const s=getSelection();s.removeAllRanges();s.addRange(r);document.execCommand("copy");$("#cpy").textContent="コピーしました"})};
+document.addEventListener("click",e=>{if(e.target.closest(".pk"))return;const c=e.target.closest(".chip");
  if(c){const set=c.dataset.s?S.stat:c.dataset.k?S.crit:S.cat,k=c.dataset.s||c.dataset.k||c.dataset.c;set.has(k)?set.delete(k):set.add(k);chips();render();return}
  const cell=e.target.closest(".cell");if(cell){openM(+cell.dataset.i);return}
  if(e.target.id==="modal"||e.target.id==="mbox")closeM()});
@@ -333,7 +510,8 @@ $("#showCut").onchange=e=>{S.cut=e.target.checked;render()};
 $("#order").onchange=e=>{S.order=e.target.value;render()};
 $("#size").oninput=e=>document.documentElement.style.setProperty("--th",e.target.value+"px");
 $("#crit").innerHTML=(DATA.criteria||[]).map(([k,n,v])=>`<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")||"<dd>（まだありません）</dd>";
-chips();render();
+const y0=loadView();chips();render();if(y0)scrollTo(0,y0);
+if(DATA.api)poll();
 </script></body></html>
 """
 

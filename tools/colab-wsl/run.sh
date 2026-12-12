@@ -15,10 +15,11 @@
 #   ./tools/colab-wsl/run.sh secure-check  # Google Drive（rclone crypt: nemucrypt）と age の鍵の準備を確かめる
 #   ./tools/colab-wsl/run.sh pubkey  # age の公開鍵を表示（Claude に渡すのはこれだけ）
 #   ./tools/colab-wsl/run.sh archive # nemu-lab の今の画像・記録をすべて Drive（暗号化）へ退避して照合する
-#   ./tools/colab-wsl/run.sh pull <id>     # Drive からジョブの結果を取り出す（自動で復号。~/nemu-lab-out/<id>）
+#   ./tools/colab-wsl/run.sh pull <id>...  # Drive からジョブの結果を取り出す（自動で復号。~/nemu-lab-out/<id>。複数可）
 #   ./tools/colab-wsl/run.sh preview <id>  # GitHub の暗号化された縮小版を復号して取り出す
 #   ./tools/colab-wsl/run.sh job <id>      # 暗号化された注文（jobs/<id>.json.age）の中身を表示
-#   ./tools/colab-wsl/run.sh gallery       # 生成画像すべての一覧（採用・不採用・理由）を ~/nemu-lab-out/gallery.html に作る
+#   ./tools/colab-wsl/run.sh gallery       # 生成画像すべての一覧（採用・不採用・理由）を作り、http://localhost:8765/ で開く
+#                                          #  （ページから原寸を取り出せる。Ctrl+C で止める。--no-serve でファイルだけ作る）
 #
 # 画像・プロンプト・注文の中身は Google Drive の暗号化領域（rclone の remote「nemucrypt」）にだけ保存します。
 # GitHub（公開）にはプロンプト抜きの記録と、age で暗号化した縮小版だけが載ります。
@@ -323,8 +324,15 @@ cmd_pubkey() { [[ -s "$AGE_KEY" ]] || { echo "age の鍵がありません。" >
 valid_id() { [[ "${1:-}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "ジョブ番号を指定してください（例: 427）。" >&2; exit 2; }; }
 
 cmd_pull() {
-  valid_id "${1:-}"; mkdir -p "$OUT_DIR/$1"
-  rclone copy "$CRYPT_REMOTE:results/$1" "$OUT_DIR/$1" --progress && echo "取り出しました: $OUT_DIR/$1"
+  [[ $# -gt 0 ]] || { echo "使い方: $SELF pull <id> [<id> ...]"; exit 1; }
+  local id rc=0
+  for id in "$@"; do valid_id "$id"; done
+  for id in "$@"; do
+    mkdir -p "$OUT_DIR/$id"
+    if rclone copy "$CRYPT_REMOTE:results/$id" "$OUT_DIR/$id" --progress; then echo "取り出しました: $OUT_DIR/$id"
+    else echo "取り出せませんでした: $id"; rc=1; fi
+  done
+  return $rc
 }
 
 fetch_age() {  # GitHub の nemu-lab から .age を取って復号し、標準出力へ
@@ -347,11 +355,15 @@ cmd_gallery() {
     rm -rf "$d"; git clone -q --depth 1 --branch nemu-lab "$LAB_REPO_URL" "$d" || exit 1
   fi
   mkdir -p "$OUT_DIR"
-  python3 "$REPO_DIR/tools/nemu_gallery.py" --lab "$d" --key "$AGE_KEY" --out "$OUT_DIR" || exit 1
-  if command -v wslpath >/dev/null 2>&1; then
-    echo "Windows のブラウザで開く: $(wslpath -w "$OUT_DIR/gallery.html")"
+  echo "（プロンプト入りの手元用ページです。外に出さないでください）"
+  if [[ "${1:-}" == "--no-serve" ]]; then
+    python3 "$REPO_DIR/tools/nemu_gallery.py" --lab "$d" --key "$AGE_KEY" --out "$OUT_DIR" || exit 1
+    command -v wslpath >/dev/null 2>&1 && echo "Windows のブラウザで開く: $(wslpath -w "$OUT_DIR/gallery.html")"
+    return 0
   fi
-  echo "（プロンプト入りの手元用ファイルです。外に出さないでください）"
+  # 手元だけ（127.0.0.1）のサーバーを立て、ページから原寸を取り出せるようにする。Ctrl+C で止める
+  python3 "$REPO_DIR/tools/nemu_gallery.py" --lab "$d" --key "$AGE_KEY" --out "$OUT_DIR" \
+    --crypt "$CRYPT_REMOTE" --serve "${NEMU_GALLERY_PORT:-8765}"
 }
 
 cmd_job() { valid_id "${1:-}"; fetch_age "jobs/$1.json.age"; echo; }
@@ -618,10 +630,10 @@ case "${1:-run}" in
   secure-check) cmd_secure_check ;;
   pubkey)    cmd_pubkey ;;
   archive)   cmd_archive ;;
-  pull)      cmd_pull "${2:-}" ;;
+  pull)      shift; cmd_pull "$@" ;;
   preview)   cmd_preview "${2:-}" ;;
   job)       cmd_job "${2:-}" ;;
-  gallery)   cmd_gallery ;;
-  -h|--help|help) sed -n '2,27p' "$SELF" ;;
+  gallery)   cmd_gallery "${2:-}" ;;
+  -h|--help|help) sed -n '2,28p' "$SELF" ;;
   *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage|api-pass|api|api-off|hash|secure-check|pubkey|archive|pull|preview|job]" >&2; exit 2 ;;
 esac
