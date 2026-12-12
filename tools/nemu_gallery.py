@@ -70,18 +70,21 @@ def category(prompt, job_id):
 
 
 def image_status(review, n):
-    """n は 1 始まりの番号。(status, star, reason)"""
+    """n は 1 始まりの番号。(status, star, reason, crit) を返す。crit は判断基準の id の並び。"""
     if review is None:
-        return "unreviewed", False, ""
+        return "unreviewed", False, "", []
     picks, stars = review.get("picks", []), review.get("star", [])
-    per = review.get("img_reason", {}).get(str(n))
-    if n in picks and not per:
-        return "adopt", n in stars, review.get("picks_note") or review.get("note") or ""
-    if per:
-        return "reject", False, per
+    one = (review.get("img") or {}).get(str(n))
+    if one:
+        st = one.get("status", "reject")
+        return st, st == "adopt" and n in stars, one.get("reason", ""), list(one.get("crit", []))
+    if n in picks:
+        return "adopt", n in stars, review.get("picks_note") or review.get("note") or "", []
     if review.get("reject_all") or not picks:
-        return "reject", False, review.get("reason") or "不採用"
-    return "reject", False, review.get("others") or review.get("default_other_reason") or "同じ注文の他の候補を優先"
+        return "reject", False, review.get("reason") or "不採用", list(review.get("crit", []))
+    if review.get("crit") and review.get("crit") != ["relative"]:
+        return "reject", False, review.get("reason") or "", list(review["crit"])
+    return "reject", False, review.get("others") or review.get("default_other_reason") or "同じ注文の他の候補を優先", ["relative"]
 
 
 def main():
@@ -136,7 +139,7 @@ def main():
         for im in full.get("images", []):
             base = f"{im['index']}_{im['seed']}"
             n = im["index"] + 1
-            st, star, reason = image_status(review, n)
+            st, star, reason, crit = image_status(review, n)
             orig = None
             for ext in (".png", ".jpg"):
                 if os.path.exists(os.path.join(orig_dir, base + ext)):
@@ -145,12 +148,12 @@ def main():
                 "n": n, "seed": im["seed"],
                 "src": f"preview/{jid}/{base}.webp" if base + ".webp" in files else None,
                 "cut": f"preview/{jid}/{base}_cut.webp" if base + "_cut.webp" in files else None,
-                "orig": orig, "status": st, "star": star, "reason": reason,
+                "orig": orig, "status": st, "star": star, "reason": reason, "crit": crit,
             })
         jobs.append({
             "id": jid, "ok": True, "cat": category(prompt, jid),
             "label": (review or {}).get("label", ""), "group": (review or {}).get("group", ""),
-            "job_reason": (review or {}).get("reason", ""), "note": (review or {}).get("note", ""),
+            "job_reason": (review or {}).get("reason", ""), "note": (review or {}).get("note", ""), "revised": (review or {}).get("revised", ""),
             "reviewed": review is not None,
             "prompt": prompt, "negative": full.get("negative_used") or job.get("negative") or "",
             "params": {k: full.get(k) for k in ("mode", "width", "height", "steps", "cfg", "scheduler",
@@ -159,7 +162,8 @@ def main():
             "images": images,
         })
 
-    data = {"criteria": reviews.get("criteria", []), "jobs": jobs}
+    crit = [c if len(c) == 3 else [c[0], c[0], c[1]] for c in reviews.get("criteria", [])]
+    data = {"criteria": crit, "jobs": jobs}
     page = TEMPLATE.replace("/*DATA*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
     with open(os.path.join(out, "gallery.html"), "w", encoding="utf-8") as f:
         f.write(page)
@@ -185,6 +189,10 @@ h1{font-size:17px;margin:0 8px 0 0;display:inline-block}
 .chip{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:999px;padding:3px 11px;cursor:pointer;font-size:13px}
 .chip.on{background:#4b3f78;border-color:#7d6bd0}
 .chip .c{color:var(--sub);margin-left:4px}
+.chip.k{border-style:dashed}
+.chip.k.on{background:#6b3a46;border-color:#e5636b;border-style:solid}
+.kt{display:inline-block;font-size:11px;border-radius:4px;padding:0 5px;margin:0 3px 2px 0;background:#3a2530;color:#f0b3b7}
+.kt.rel{background:#2f2a40;color:var(--sub)}
 input[type=search],input[type=text]{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:4px 8px;font-size:13px}
 label.t{color:var(--sub);font-size:13px;display:flex;gap:4px;align-items:center}
 main{padding:12px 16px 60px}
@@ -229,6 +237,7 @@ details.crit dd{margin:0;color:var(--sub)}
  <div><h1>ネム画像ラボ 一覧</h1><span id="sum" class="tag"></span></div>
  <div class="row" id="fstat"></div>
  <div class="row" id="fcat"></div>
+ <div class="row" id="fcrit"></div>
  <div class="row">
   <input type="search" id="q" placeholder="理由・ラベル・プロンプトで絞り込み" size="30">
   <input type="text" id="range" placeholder="ジョブ番号 例: 427-480" size="14">
@@ -241,6 +250,7 @@ details.crit dd{margin:0;color:var(--sub)}
 <main>
  <details class="crit"><summary>判断基準</summary><dl id="crit"></dl>
   <div class="legend">枠の色: <span style="color:var(--adopt)">緑＝採用</span>・<span style="color:var(--reject)">赤＝不採用</span>・<span style="color:var(--unrev)">灰＝未確認</span>・<span style="color:var(--star)">★＝おすすめ</span>。
+  不採用の画像には、決め手になった基準を赤い札で付けています（上の「不採用の決め手」で絞り込めます。複数選ぶといずれかに当たるもの）。
   採否は Claude が精査して決めたもので、ここでは変更できません。</div></details>
  <div id="list"></div>
 </main>
@@ -249,20 +259,24 @@ details.crit dd{margin:0;color:var(--sub)}
 const DATA=/*DATA*/null;
 const ST={adopt:"採用",reject:"不採用",unreviewed:"未確認"};
 const CATS=["ネム","サブキャラ","敵","ボス","背景","イベントCG","アイコン","その他"];
-const S={stat:new Set(),cat:new Set(),q:"",range:null,star:false,cut:false,order:"asc"};
+const S={stat:new Set(),cat:new Set(),crit:new Set(),q:"",range:null,star:false,cut:false,order:"asc"};
+const CN={};for(const [id,name] of (DATA.criteria||[]))CN[id]=name;
+const ktags=im=>(im.crit||[]).map(k=>`<span class="kt ${k==="relative"?"rel":""}">${esc(CN[k]||k)}</span>`).join("");
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let flat=[];
-function counts(){const c={stat:{},cat:{}};for(const j of DATA.jobs){if(!j.ok)continue;for(const im of j.images){c.stat[im.status]=(c.stat[im.status]||0)+1;c.cat[j.cat]=(c.cat[j.cat]||0)+1}}return c}
+function counts(){const c={stat:{},cat:{},crit:{}};for(const j of DATA.jobs){if(!j.ok)continue;for(const im of j.images){c.stat[im.status]=(c.stat[im.status]||0)+1;c.cat[j.cat]=(c.cat[j.cat]||0)+1;for(const k of im.crit||[])c.crit[k]=(c.crit[k]||0)+1}}return c}
 function chips(){const c=counts();
  $("#fstat").innerHTML=Object.keys(ST).map(k=>`<span class="chip ${S.stat.has(k)?"on":""}" data-s="${k}">${ST[k]}<span class="c">${c.stat[k]||0}</span></span>`).join("");
  $("#fcat").innerHTML=CATS.filter(k=>c.cat[k]).map(k=>`<span class="chip ${S.cat.has(k)?"on":""}" data-c="${k}">${k}<span class="c">${c.cat[k]}</span></span>`).join("");
+ $("#fcrit").innerHTML='<span class="t" style="color:var(--sub);font-size:13px">不採用の決め手:</span>'+(DATA.criteria||[]).filter(([k])=>c.crit[k]).map(([k,n])=>`<span class="chip k ${S.crit.has(k)?"on":""}" data-k="${k}">${esc(n)}<span class="c">${c.crit[k]}</span></span>`).join("");
  const tot=Object.values(c.stat).reduce((a,b)=>a+b,0);
  $("#sum").textContent=`${DATA.jobs.length} ジョブ・${tot} 枚`;}
 function parseRange(v){v=v.trim();if(!v)return null;const r=[];for(const p of v.split(/[,\s]+/)){const m=p.match(/^(\d+)(?:-(\d+))?$/);if(m)r.push([+m[1],+(m[2]||m[1])])}return r.length?r:null}
 function jobMatch(j){if(S.range){const n=parseInt(j.id,10);if(!S.range.some(([a,b])=>n>=a&&n<=b))return false}
  if(S.cat.size&&!S.cat.has(j.cat))return false;return true}
-function imMatch(j,im){if(S.stat.size&&!S.stat.has(im.status))return false;if(S.star&&!im.star)return false;
+function imMatch(j,im){if(S.stat.size&&!S.stat.has(im.status))return false;
+ if(S.crit.size&&!(im.crit||[]).some(k=>S.crit.has(k)))return false;if(S.star&&!im.star)return false;
  if(S.q){const hay=(im.reason+" "+j.label+" "+j.group+" "+j.job_reason+" "+j.note+" "+j.prompt+" "+j.cat).toLowerCase();if(!S.q.toLowerCase().split(/\s+/).every(w=>hay.includes(w)))return false}
  return true}
 function render(){flat=[];const out=[];const jobs=S.order==="asc"?DATA.jobs:[...DATA.jobs].reverse();
@@ -272,10 +286,10 @@ function render(){flat=[];const out=[];const jobs=S.order==="asc"?DATA.jobs:[...
   const cells=ims.map(im=>{const i=flat.push([j,im])-1;const src=(S.cut&&im.cut)||im.src||im.cut;
    return `<div class="cell ${im.status}" data-i="${i}" title="${esc(ST[im.status]+(im.reason?"："+im.reason:""))}">
     <img loading="lazy" src="${esc(src)}" alt=""><span class="b">#${im.n}</span>${im.star?'<span class="s">★</span>':""}
-    <div class="r">${esc(ST[im.status])}${im.reason?"・"+esc(im.reason):""}</div></div>`}).join("");
+    <div class="r">${im.crit&&im.crit.length?ktags(im):esc(ST[im.status])}${im.reason?" "+esc(im.reason):""}</div></div>`}).join("");
   out.push(`<div class="job"><div class="jh"><span class="jid">#${esc(j.id)}</span><span class="tag">${esc(j.cat)}</span>
    ${j.group?`<span class="tag">${esc(j.group)}</span>`:""}${j.label?`<span>${esc(j.label)}</span>`:""}
-   ${j.reviewed?"":'<span class="tag">未確認</span>'}${j.params.mode==="img2img"?'<span class="tag">img2img</span>':""}</div>
+   ${j.reviewed?"":'<span class="tag">未確認</span>'}${j.revised?`<span class="tag" style="color:#ffd257">${esc(j.revised)}</span>`:""}${j.params.mode==="img2img"?'<span class="tag">img2img</span>':""}</div>
    ${j.job_reason?`<div class="jr">${esc(j.job_reason)}</div>`:""}${j.note?`<div class="jn">${esc(j.note)}</div>`:""}
    <div class="pr" title="${esc(j.prompt)}">${esc(j.prompt)}</div><div class="grid">${cells}</div></div>`)}
  $("#list").innerHTML=out.join("")||'<div class="empty">条件に合う画像がありません</div>'}
@@ -285,6 +299,7 @@ function openM(i){cur=i;const [j,im]=flat[i];const src=(mcut&&im.cut)||im.src||i
  $("#mbox").innerHTML=`<div class="mimg"><img src="${esc(src)}" alt=""></div><div class="minfo">
   <h2>#${esc(j.id)} の ${im.n} 枚目 ${im.star?'<span style="color:var(--star)">★おすすめ</span>':""}</h2>
   <div><span class="st ${im.status}">${ST[im.status]}</span> ${esc(im.reason)}</div>
+  ${im.crit&&im.crit.length?`<div class="kv"><b>決め手になった基準</b> ${ktags(im)}</div>`:(im.status==="adopt"?'<div class="kv"><b>判断基準</b> すべて満たす</div>':"")}
   ${j.job_reason?`<div class="kv"><b>このジョブについて</b> ${esc(j.job_reason)}</div>`:""}
   <div class="kv"><b>分類</b> ${esc(j.cat)}${j.label?"　<b>内容</b> "+esc(j.label):""}　<b>seed</b> ${esc(im.seed)}</div>
   <div class="mbtn"><button id="mprev">← 前</button><button id="mnext">次 →</button>
@@ -301,7 +316,7 @@ function openM(i){cur=i;const [j,im]=flat[i];const src=(mcut&&im.cut)||im.src||i
 function step(d){if(!flat.length)return;openM((cur+d+flat.length)%flat.length)}
 function closeM(){$("#modal").classList.remove("on");cur=-1}
 document.addEventListener("click",e=>{const c=e.target.closest(".chip");
- if(c){const set=c.dataset.s?S.stat:S.cat,k=c.dataset.s||c.dataset.c;set.has(k)?set.delete(k):set.add(k);chips();render();return}
+ if(c){const set=c.dataset.s?S.stat:c.dataset.k?S.crit:S.cat,k=c.dataset.s||c.dataset.k||c.dataset.c;set.has(k)?set.delete(k):set.add(k);chips();render();return}
  const cell=e.target.closest(".cell");if(cell){openM(+cell.dataset.i);return}
  if(e.target.id==="modal"||e.target.id==="mbox")closeM()});
 document.addEventListener("keydown",e=>{if(cur<0)return;if(e.key==="Escape")closeM();if(e.key==="ArrowLeft")step(-1);if(e.key==="ArrowRight")step(1)});
@@ -311,7 +326,7 @@ $("#starOnly").onchange=e=>{S.star=e.target.checked;render()};
 $("#showCut").onchange=e=>{S.cut=e.target.checked;render()};
 $("#order").onchange=e=>{S.order=e.target.value;render()};
 $("#size").oninput=e=>document.documentElement.style.setProperty("--th",e.target.value+"px");
-$("#crit").innerHTML=(DATA.criteria||[]).map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")||"<dd>（まだありません）</dd>";
+$("#crit").innerHTML=(DATA.criteria||[]).map(([k,n,v])=>`<dt>${esc(n)}</dt><dd>${esc(v)}</dd>`).join("")||"<dd>（まだありません）</dd>";
 chips();render();
 </script></body></html>
 """
