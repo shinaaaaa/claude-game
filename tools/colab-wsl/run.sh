@@ -305,11 +305,15 @@ make_secret_files() {
 cmd_secure_check() {
   local why; why="$(secure_problem)" || { echo "準備が足りません: $why"; exit 1; }
   echo "rclone・age・鍵はそろっています。Drive に接続しています…"
-  if rclone lsd "$CRYPT_REMOTE:" >/dev/null 2>&1; then
+  local out
+  # 保存先のフォルダ（gdrive:nemu-lab-crypt）は初回は無いので、まず作ってから確かめる
+  if out="$(rclone mkdir "$CRYPT_REMOTE:" 2>&1 && rclone lsd "$CRYPT_REMOTE:" 2>&1)"; then
     echo "OK: $CRYPT_REMOTE: に接続できました。"
     echo "age の公開鍵: $(age-keygen -y "$AGE_KEY")"
   else
-    echo "$CRYPT_REMOTE: に接続できませんでした（rclone config で Google の認証をやり直してください）。"; exit 1
+    echo "$CRYPT_REMOTE: に接続できませんでした。rclone のメッセージ（末尾）:"
+    printf '%s\n' "$out" | tail -n 5
+    echo "認証の期限切れなら「rclone config reconnect gdrive:」でログインし直してください。"; exit 1
   fi
 }
 

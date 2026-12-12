@@ -1079,6 +1079,7 @@ def setup_secure_storage():
     _AGE["me"] = _AGE["id"].to_public()
     del key, line
     try:
+        _rclone("mkdir", CRYPT, timeout=120)
         _rclone("lsd", CRYPT, timeout=120)
     except Exception as e:
         fatal(f"Google Drive（nemucrypt:）に接続できませんでした。WSL で「run.sh secure-check」を確かめてください。\n{e}", EXIT_STORAGE)
