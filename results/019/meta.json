@@ -1,0 +1,49 @@
+{
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "images": [
+  {
+   "index": 0,
+   "seed": 1463904296,
+   "sec": 11.2
+  },
+  {
+   "index": 1,
+   "seed": 1741215770,
+   "sec": 11.4
+  },
+  {
+   "index": 2,
+   "seed": 1594359542,
+   "sec": 11.6
+  },
+  {
+   "index": 3,
+   "seed": 1762839402,
+   "sec": 11.7
+  },
+  {
+   "index": 4,
+   "seed": 1891031272,
+   "sec": 11.6
+  },
+  {
+   "index": 5,
+   "seed": 252441557,
+   "sec": 11.5
+  },
+  {
+   "index": 6,
+   "seed": 1789523018,
+   "sec": 11.4
+  },
+  {
+   "index": 7,
+   "seed": 396543256,
+   "sec": 11.4
+  }
+ ],
+ "ok": true,
+ "sec_total": 91.8,
+ "storage": "nemucrypt:results/019",
+ "preview": "preview.tar.age"
+}

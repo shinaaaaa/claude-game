@@ -1,0 +1,29 @@
+{
+ "model": "Laxhar/noobai-XL-1.1",
+ "images": [
+  {
+   "index": 0,
+   "seed": 1444119186,
+   "sec": 26.9
+  },
+  {
+   "index": 1,
+   "seed": 180174898,
+   "sec": 27.1
+  },
+  {
+   "index": 2,
+   "seed": 1274034973,
+   "sec": 25.3
+  },
+  {
+   "index": 3,
+   "seed": 1400339545,
+   "sec": 26.1
+  }
+ ],
+ "ok": true,
+ "sec_total": 105.5,
+ "storage": "nemucrypt:results/006",
+ "preview": "preview.tar.age"
+}

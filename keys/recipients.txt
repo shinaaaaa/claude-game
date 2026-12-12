@@ -1,0 +1,5 @@
+# 暗号化の宛先（age の公開鍵）。ワーカーは注文の復号に利用者の秘密鍵を使い、結果はここにある全員宛てに暗号化する。
+# user（WSL ~/.config/nemu-lab/age.key）
+age1m7tewmer79x2f6xafmw88ysaqs63scgqf74nq7l7r3sfx63clc5q56n4mw
+# claude（作業セッションごとの鍵。セッションが変わったら差し替える）
+age12w83spk6xkz8ar2usj2mdpkwp6ez3njnv8kn7q2wj7y89pgrcp2szwhnug

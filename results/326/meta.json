@@ -1,0 +1,42 @@
+{
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "images": [
+  {
+   "index": 0,
+   "seed": 805113090,
+   "sec": 10.8
+  },
+  {
+   "index": 1,
+   "seed": 1586268608,
+   "sec": 11.0
+  },
+  {
+   "index": 2,
+   "seed": 603063094,
+   "sec": 11.0
+  },
+  {
+   "index": 3,
+   "seed": 2077091928,
+   "sec": 10.9
+  }
+ ],
+ "scheduler": "euler_a",
+ "mode": "txt2img",
+ "width": 832,
+ "height": 1216,
+ "steps": 28,
+ "cfg": 5.0,
+ "strength": null,
+ "ignored_keys": [],
+ "ok": true,
+ "sec_total": 45.6,
+ "gpu": "NVIDIA L4",
+ "mem_level": 0,
+ "attempt": 1,
+ "finished": "2026-12-11T17:14:06Z",
+ "worker_version": 4,
+ "storage": "nemucrypt:results/326",
+ "preview": "preview.tar.age"
+}

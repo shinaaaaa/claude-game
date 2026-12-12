@@ -1,0 +1,20 @@
+{
+ "state": "stopped",
+ "started": "2026-12-11T13:45:42Z",
+ "worker_version": 4,
+ "runner": "colab-cli",
+ "gpu": "NVIDIA L4",
+ "vram_gb": 22.0,
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "mem_level": 0,
+ "poll_sec": 20,
+ "queue": 0,
+ "current_job": null,
+ "jobs_done": 301,
+ "jobs_failed": 0,
+ "sec_per_image": 11.0,
+ "last_poll": "2026-12-11T19:06:30Z",
+ "last_error": null,
+ "api": "off",
+ "updated": "2026-12-11T19:06:30Z"
+}

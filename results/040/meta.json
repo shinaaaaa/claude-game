@@ -1,0 +1,24 @@
+{
+ "model": "cagliostrolab/animagine-xl-4.0",
+ "images": [
+  {
+   "index": 0,
+   "seed": 113493475,
+   "sec": 8.8
+  },
+  {
+   "index": 1,
+   "seed": 1948072212,
+   "sec": 8.9
+  },
+  {
+   "index": 2,
+   "seed": 828961580,
+   "sec": 9.2
+  }
+ ],
+ "ok": true,
+ "sec_total": 26.9,
+ "storage": "nemucrypt:results/040",
+ "preview": "preview.tar.age"
+}
