@@ -12,6 +12,15 @@
 #   ./tools/colab-wsl/run.sh api     # SDAI の接続先（URL）とユーザー名を表示
 #   ./tools/colab-wsl/run.sh api-off # SDAI 用の入口を使わない設定に戻す
 #   ./tools/colab-wsl/run.sh hash    # 手元のワーカーのファイルと、いま VM で動いているもののハッシュを比べる
+#   ./tools/colab-wsl/run.sh secure-check  # Google Drive（rclone crypt: nemucrypt）と age の鍵の準備を確かめる
+#   ./tools/colab-wsl/run.sh pubkey  # age の公開鍵を表示（Claude に渡すのはこれだけ）
+#   ./tools/colab-wsl/run.sh archive # nemu-lab の今の画像・記録をすべて Drive（暗号化）へ退避して照合する
+#   ./tools/colab-wsl/run.sh pull <id>     # Drive からジョブの結果を取り出す（自動で復号。~/nemu-lab-out/<id>）
+#   ./tools/colab-wsl/run.sh preview <id>  # GitHub の暗号化された縮小版を復号して取り出す
+#   ./tools/colab-wsl/run.sh job <id>      # 暗号化された注文（jobs/<id>.json.age）の中身を表示
+#
+# 画像・プロンプト・注文の中身は Google Drive の暗号化領域（rclone の remote「nemucrypt」）にだけ保存します。
+# GitHub（公開）にはプロンプト抜きの記録と、age で暗号化した縮小版だけが載ります。
 #
 # GPU は一度確保したら、ワーカーが落ちても・再起動の指示が来ても・この画面を閉じても、確保したまま使い回します。
 # 返却するのは「run.sh stop」か、Claude からの停止の指示のときだけです。
@@ -44,6 +53,11 @@ API_AUTH_FILE="$CONF_DIR/api_auth"   # 1 行目: ユーザー名、2 行目: 「
 API_URL_FILE="$STATE_DIR/api_url"
 HASH_FILE="$STATE_DIR/running_hash"
 API_MODULE="$REPO_DIR/colab/nemu_api.py"
+AGE_KEY="$CONF_DIR/age.key"        # age の秘密鍵（Claude にもリポジトリにも渡さない）
+CRYPT_REMOTE="nemucrypt"           # rclone の crypt remote（中身は gdrive: 側）
+OUT_DIR="${NEMU_OUT_DIR:-$HOME/nemu-lab-out}"
+LAB_REPO_URL="https://github.com/shinaaaaa/claude-game.git"
+LAB_RAW="https://raw.githubusercontent.com/shinaaaaa/claude-game/nemu-lab"
 
 # WSL には OS のキーリングが無いので、Colab CLI のログイン情報はファイル型キーリングに保存する
 # （~/.local/share/python_keyring/ 、自分しか読めない権限）。これが無いと毎回ログインを求められる。
@@ -224,7 +238,7 @@ update_repo() {
 
 # ワーカーの出力: すべて run.log へ。作業録と画面には要点を、間引いた進み具合といっしょに出す。
 # いまの様子は now ファイルにも書く（run.sh status で表示）。
-WORKLOG_RE='^\[起動係\]|^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗|インストールしています|を使います|作り直します'
+WORKLOG_RE='^\[起動係\]|^job [^ ]+: |^\[job [^]]+\] (開始|GPU メモリ不足)|受け取りました|^GPU: |^モデル: |を読み込めませんでした|待ち受け開始|接続できません|止まりました|エラー|失敗|インストールしています|を使います|作り直します|保存先|Drive'
 PROGRESS_EVERY="${NEMU_PROGRESS_EVERY:-60}"   # 画像生成の進み具合を作業録に出す間隔（秒）
 IDLE_EVERY="${NEMU_IDLE_EVERY:-600}"          # 待ち受け中・準備中の様子を作業録に出す間隔（秒）
 NOW="$STATE_DIR/now"
@@ -268,6 +282,77 @@ filter_output() {
   done
 }
 
+# ---- 安全な保存（Google Drive の暗号化領域 + age）----
+secure_problem() {
+  # 準備が整っていれば何も出さずに 0、足りなければ理由を出して 1
+  command -v rclone >/dev/null 2>&1 || { echo "rclone が入っていません。"; return 1; }
+  command -v age >/dev/null 2>&1 || { echo "age が入っていません（sudo apt install -y age）。"; return 1; }
+  [[ -s "$AGE_KEY" ]] || { echo "age の鍵がありません（age-keygen -o $AGE_KEY）。"; return 1; }
+  rclone listremotes 2>/dev/null | grep -qx "$CRYPT_REMOTE:" || { echo "rclone に「$CRYPT_REMOTE」がありません。"; return 1; }
+  local base; base="$(rclone config show "$CRYPT_REMOTE" 2>/dev/null | sed -n 's/^remote *= *\([^:]*\):.*/\1/p')"
+  [[ -n "$base" ]] && rclone listremotes 2>/dev/null | grep -qx "$base:" || { echo "「$CRYPT_REMOTE」の元になる remote が見つかりません。"; return 1; }
+  return 0
+}
+
+make_secret_files() {
+  # VM に送る一時ファイル（自分だけが読める権限）。送ったらすぐ消す
+  local base; base="$(rclone config show "$CRYPT_REMOTE" | sed -n 's/^remote *= *\([^:]*\):.*/\1/p')"
+  (umask 077
+   { rclone config show "$base"; echo; rclone config show "$CRYPT_REMOTE"; } >"$STATE_DIR/rclone.up"
+   grep '^AGE-SECRET-KEY-' "$AGE_KEY" >"$STATE_DIR/age.up")
+}
+
+cmd_secure_check() {
+  local why; why="$(secure_problem)" || { echo "準備が足りません: $why"; exit 1; }
+  echo "rclone・age・鍵はそろっています。Drive に接続しています…"
+  if rclone lsd "$CRYPT_REMOTE:" >/dev/null 2>&1; then
+    echo "OK: $CRYPT_REMOTE: に接続できました。"
+    echo "age の公開鍵: $(age-keygen -y "$AGE_KEY")"
+  else
+    echo "$CRYPT_REMOTE: に接続できませんでした（rclone config で Google の認証をやり直してください）。"; exit 1
+  fi
+}
+
+cmd_pubkey() { [[ -s "$AGE_KEY" ]] || { echo "age の鍵がありません。" >&2; exit 1; }; age-keygen -y "$AGE_KEY"; }
+
+valid_id() { [[ "${1:-}" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "ジョブ番号を指定してください（例: 427）。" >&2; exit 2; }; }
+
+cmd_pull() {
+  valid_id "${1:-}"; mkdir -p "$OUT_DIR/$1"
+  rclone copy "$CRYPT_REMOTE:results/$1" "$OUT_DIR/$1" --progress && echo "取り出しました: $OUT_DIR/$1"
+}
+
+fetch_age() {  # GitHub の nemu-lab から .age を取って復号し、標準出力へ
+  curl -fsSL "$LAB_RAW/$1" | age -d -i "$AGE_KEY"
+}
+
+cmd_preview() {
+  valid_id "${1:-}"; local d="$OUT_DIR/$1-preview"; mkdir -p "$d"
+  fetch_age "results/$1/preview.tar.age" | tar -x -C "$d" && echo "縮小版を取り出しました: $d"
+}
+
+cmd_job() { valid_id "${1:-}"; fetch_age "jobs/$1.json.age"; echo; }
+
+cmd_archive() {
+  local why; why="$(secure_problem)" || { echo "準備が足りません: $why"; exit 1; }
+  local d="$STATE_DIR/archive"
+  echo "nemu-lab の今の中身を取得します（約 3GB。時間がかかります）…"
+  if [[ -d "$d/.git" ]]; then git -C "$d" pull -q --ff-only || exit 1
+  else rm -rf "$d"; git clone -q --depth 1 --branch nemu-lab "$LAB_REPO_URL" "$d" || exit 1; fi
+  local head; head="$(git -C "$d" rev-parse HEAD)"
+  echo "Drive（暗号化）へコピーします…"
+  rclone copy "$d/results" "$CRYPT_REMOTE:results" --transfers 8 --progress || exit 1
+  rclone copy "$d/jobs" "$CRYPT_REMOTE:jobs" --progress || exit 1
+  echo "照合しています（暗号化したまま中身が同じか確かめます）…"
+  if rclone cryptcheck "$d/results" "$CRYPT_REMOTE:results" --one-way && rclone cryptcheck "$d/jobs" "$CRYPT_REMOTE:jobs" --one-way; then
+    printf '%s %s\n' "$head" "$(date '+%F %T')" >"$STATE_DIR/archive-ok"
+    echo "照合 OK（nemu-lab $head）。Claude に「退避の照合 OK、$head」と伝えてください。"
+    echo "手元のコピー $d は、確認が済んだら消してかまいません（rm -rf \"$d\"）。"
+  else
+    echo "照合で差がありました。もう一度「$SELF archive」を実行してください。"; exit 1
+  fi
+}
+
 run_worker() {
   if ! colab_cmd upload -s "$VM_SESSION" "$TOKEN_FILE" "$REMOTE_TOKEN" </dev/null >>"$LOG" 2>&1; then
     log "トークンを VM に送れませんでした。"
@@ -280,6 +365,12 @@ run_worker() {
   if [[ -f "$API_MODULE" ]]; then
     colab_cmd upload -s "$VM_SESSION" "$API_MODULE" /content/nemu_api.py </dev/null >>"$LOG" 2>&1 || log "SDAI の入口のファイルを送れませんでした。"
   fi
+  make_secret_files
+  local sok=1
+  colab_cmd upload -s "$VM_SESSION" "$STATE_DIR/rclone.up" /content/nemu_rclone.conf </dev/null >>"$LOG" 2>&1 || sok=0
+  colab_cmd upload -s "$VM_SESSION" "$STATE_DIR/age.up" /content/nemu_age_key </dev/null >>"$LOG" 2>&1 || sok=0
+  rm -f "$STATE_DIR/rclone.up" "$STATE_DIR/age.up"
+  if (( ! sok )); then log "Drive の設定か age の鍵を VM に送れませんでした。"; return 11; fi
   rm -f "$API_URL_FILE"
   if [[ -s "$API_AUTH_FILE" ]]; then   # 送るのはハッシュだけ。起動係が読んだらすぐ消す
     local ah="$STATE_DIR/api_auth.up"
@@ -351,6 +442,7 @@ cmd_run() {
   need_cli
   [[ -s "$TOKEN_FILE" ]] || { echo "GitHub トークンが未登録です。先に「$SELF setup」を実行してください。" >&2; exit 1; }
   [[ -f "$WORKER" ]] || { echo "$WORKER が見つかりません。リポジトリを最新にしてください（git pull）。" >&2; exit 1; }
+  local why; why="$(secure_problem)" || { echo "画像の保存先の準備が足りません: $why 「$SELF secure-check」で確かめてください。" >&2; exit 1; }
   if [[ -s "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     echo "すでに動いています（PID $(cat "$PIDFILE")）。様子を見るには「$SELF log」、止めるには「$SELF stop」。" >&2
     exit 1
@@ -399,6 +491,7 @@ cmd_run() {
       3)  wait_token_change; continue ;;
       20) load_vm; WANT_GPU="$VM_GPU"; continue ;;
       4)  log "この VM では GPU が使えませんでした。確保し直します。"; release_vm; continue ;;
+      6)  log "画像の保存先（Google Drive・age の鍵）の準備に問題があり、生成を始めずに止めました。「$SELF secure-check」で確かめてください。"; touch "$STOPFILE"; break ;;
       5)  g="$(grep -o 'NEMU_RESTART gpu=[A-Z0-9]*' "$LOG" | tail -n 1 | cut -d= -f2)"
           log "Claude から再起動の指示が来ました。"
           if [[ -n "$g" && "$g" != "$VM_GPU" ]]; then WANT_GPU="$g"; switch_gpu "$g"; fi
@@ -499,6 +592,12 @@ case "${1:-run}" in
   api)       cmd_api ;;
   api-off)   rm -f "$API_AUTH_FILE" "$API_URL_FILE"; echo "SDAI の入口を使わない設定にしました（次のワーカー起動から）。" ;;
   hash)      cmd_hash ;;
-  -h|--help|help) sed -n '2,16p' "$SELF" ;;
-  *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage|api-pass|api|api-off|hash]" >&2; exit 2 ;;
+  secure-check) cmd_secure_check ;;
+  pubkey)    cmd_pubkey ;;
+  archive)   cmd_archive ;;
+  pull)      cmd_pull "${2:-}" ;;
+  preview)   cmd_preview "${2:-}" ;;
+  job)       cmd_job "${2:-}" ;;
+  -h|--help|help) sed -n '2,26p' "$SELF" ;;
+  *) echo "使い方: $SELF [setup|run|stop|status|log|token|usage|api-pass|api|api-off|hash|secure-check|pubkey|archive|pull|preview|job]" >&2; exit 2 ;;
 esac

@@ -63,7 +63,7 @@ HEARTBEAT_SEC = 300          # 待ち受け中に status/worker.json を更新�
 ATTN_SLICING_ON_LOW_VRAM = False  # T4 で最初から attention slicing を使うか（SDPA の方が速いので通常は OOM 時のみ）
 FALLBACK_MODELS = ["cagliostrolab/animagine-xl-3.1"]
 W = "/content/lab"           # nemu-lab ブランチの作業フォルダ
-WORKER_VERSION = 4
+WORKER_VERSION = 5
 HEADLESS = False             # colab/nemu_worker.py（Colab CLI で動かす版）では True
 '''
 
@@ -72,7 +72,7 @@ C_RULES = r'''
 import json, os, sys, re, glob, time, math, random, datetime, types, hashlib, io
 
 # 終了コード（CLI 版で tools/colab-wsl/run.sh が見分ける）
-EXIT_STOPPED, EXIT_ERROR, EXIT_AUTH, EXIT_NO_GPU, EXIT_INTERRUPTED, EXIT_RESTART = 0, 1, 3, 4, 130, 5
+EXIT_STOPPED, EXIT_ERROR, EXIT_AUTH, EXIT_NO_GPU, EXIT_INTERRUPTED, EXIT_RESTART, EXIT_STORAGE = 0, 1, 3, 4, 130, 5, 6
 RETRY_HINT = "自動で再試行します" if HEADLESS else "もう一度「すべてのセルを実行」してください"
 
 def fatal(msg, code=EXIT_ERROR):
@@ -227,9 +227,10 @@ def normalize_job(job, root, rng=random):
 def pending_jobs(root):
     """結果（results/<id>/meta.json）がまだ無い注文の id を古い順に返す。"""
     ids = []
-    for jf in sorted(glob.glob(os.path.join(root, "jobs", "*.json"))):
-        jid = os.path.splitext(os.path.basename(jf))[0]
-        if not re.fullmatch(r"[\w.-]+", jid):
+    files = glob.glob(os.path.join(root, "jobs", "*.json")) + glob.glob(os.path.join(root, "jobs", "*.json.age"))
+    for jf in sorted(files):
+        jid = re.sub(r"\.json(\.age)?$", "", os.path.basename(jf))
+        if jid in ids or not re.fullmatch(r"[\w-]+", jid):
             continue
         if os.path.exists(os.path.join(root, "results", jid, "meta.json")):
             continue
@@ -650,6 +651,32 @@ def heartbeat(push=False, msg="lab status"):
         try: sync(msg)
         except Exception as e: STATUS["last_error"] = mask_secret(str(e), [TOKEN])[:300]
 
+# 注文の読み書きの差し替え口（CLI 版は暗号化した注文と Google Drive への保存で上書きする）
+def load_job(jid):
+    p = f"{W}/jobs/{jid}.json"
+    if not os.path.exists(p):
+        raise ValueError("暗号化された注文（.json.age）は CLI 版ワーカーだけが読めます")
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+def is_special(job):
+    return False
+
+def run_special(jid, job, out):
+    raise ValueError("この注文の種類はこの版では使えません")
+
+def prepare_job(job):
+    return job
+
+def image_dir(jid, out):
+    return out
+
+def finish_job(jid, out, img_dir, meta, job):
+    return meta
+
+def cleanup_job(jid):
+    pass
+
 def run_job(jid):
     out = f"{W}/results/{jid}"
     os.makedirs(out, exist_ok=True)
@@ -665,15 +692,24 @@ def run_job(jid):
     if attempt > 2:
         err = "この注文の処理中にランタイムが2回落ちました（メモリ不足の可能性）。サイズや枚数を減らした注文にしてください。"
     else:
+        job, spec = None, None
         try:
-            spec = normalize_job(json.load(open(f"{W}/jobs/{jid}.json", encoding="utf-8")), W)
+            job = load_job(jid)
+            if not is_special(job):
+                spec = normalize_job(prepare_job(job), W)
         except Exception as e:
             err = f"注文の内容に問題があります: {e}"
-    if err is None:
+    if err is None and spec is None:
+        try:
+            meta = run_special(jid, job, out)
+        except Exception:
+            err = mask_secret(traceback.format_exc()[-3000:], [TOKEN])
+    elif err is None:
+        img_dir = image_dir(jid, out)
         for tries in (1, 2):
             oom = False
             try:
-                meta = generate(spec, out, jid); break
+                meta = generate(spec, img_dir, jid); break
             except Exception as e:
                 if is_oom(e) and tries == 1:
                     oom = True
@@ -687,6 +723,12 @@ def run_job(jid):
                     load_model(want, level=lvl)
                 except Exception:
                     err = "メモリ不足のあとモデルを読み直せませんでした:\n" + mask_secret(traceback.format_exc()[-2000:], [TOKEN]); break
+        if meta is not None:
+            try:
+                meta = finish_job(jid, out, img_dir, meta, job)
+            except Exception:
+                meta, err = None, "結果の保存に失敗しました:\n" + mask_secret(traceback.format_exc()[-2000:], [TOKEN])
+    cleanup_job(jid)
     if meta is None:
         meta = {"ok": False, "error": err}
         with open(f"{out}/error.txt", "w", encoding="utf-8") as f:
@@ -989,6 +1031,178 @@ if not os.environ.get("NEMU_LAB_TEST"):
     headless_main()
 '''
 
+CLI_SECURE = r'''
+# ---- 安全な保存（CLI 版）----
+# 画像・プロンプト・注文の中身は Google Drive の暗号化領域（rclone crypt、remote 名 nemucrypt）にだけ置く。
+# GitHub（公開）に置くのは、プロンプトを除いた記録（meta.json）と、age で暗号化した縮小版（preview.tar.age）だけ。
+# 注文（jobs/<id>.json.age）は利用者の age 公開鍵で暗号化されていて、ここで秘密鍵を使って復号する。
+# rclone の設定と age の秘密鍵は run.sh が送り、起動係（nemu_launch.py）が環境変数で渡す。ディスクには /dev/shm（メモリ上）にだけ置く。
+import io, tarfile, shutil
+CRYPT = "nemucrypt:"
+RCLONE = "/content/rclone-bin/rclone"
+RCLONE_CONF = "/dev/shm/nemu_rclone.conf"
+STAGE = "/content/stage"
+PREVIEW_SIDE, PREVIEW_CUT_SIDE = 512, 384
+_AGE = {}
+
+def _rclone(*args, timeout=900):
+    r = subprocess.run([RCLONE, "--config", RCLONE_CONF, "--retries", "3", "--low-level-retries", "10", *args],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout)
+    if r.returncode:
+        tail = "\n".join(r.stdout.strip().splitlines()[-5:])
+        raise RuntimeError(f"rclone {args[0]} に失敗しました（コード {r.returncode}）: {tail[-600:]}")
+    return r.stdout
+
+def setup_secure_storage():
+    conf = os.environ.pop("NEMU_RCLONE_CONF", "")
+    key = os.environ.pop("NEMU_AGE_KEY", "")
+    if "[nemucrypt]" not in conf or "AGE-SECRET-KEY-" not in key:
+        fatal("Google Drive の設定（rclone の nemucrypt）か age の秘密鍵が届いていません。"
+              "WSL で「run.sh secure-check」を実行して準備を確かめてください。生成は始めずに止めます。", EXIT_STORAGE)
+    fd = os.open(RCLONE_CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(conf)
+    if not os.path.exists(RCLONE):
+        print("rclone を用意しています…", flush=True)
+        os.makedirs(os.path.dirname(RCLONE), exist_ok=True)
+        subprocess.run(["bash", "-c", "set -e; cd /tmp; curl -fsSL -o rclone.zip https://downloads.rclone.org/rclone-current-linux-amd64.zip; "
+                        "rm -rf rclone-*-linux-amd64; unzip -q -o rclone.zip; cp rclone-*-linux-amd64/rclone " + RCLONE + "; chmod 755 " + RCLONE],
+                       check=True, timeout=600)
+    try:
+        import pyrage
+    except ImportError:
+        pip_install(["pyrage"])
+        import pyrage
+    from pyrage import x25519
+    line = next(l.strip() for l in key.splitlines() if l.strip().startswith("AGE-SECRET-KEY-"))
+    _AGE["pyrage"], _AGE["id"] = pyrage, x25519.Identity.from_str(line)
+    _AGE["me"] = _AGE["id"].to_public()
+    del key, line
+    try:
+        _rclone("lsd", CRYPT, timeout=120)
+    except Exception as e:
+        fatal(f"Google Drive（nemucrypt:）に接続できませんでした。WSL で「run.sh secure-check」を確かめてください。\n{e}", EXIT_STORAGE)
+    STATUS["storage"] = "drive-crypt"
+    print("保存先: Google Drive（暗号化）。GitHub には暗号化した縮小版とプロンプト抜きの記録だけを置きます", flush=True)
+
+def _recipients():
+    from pyrage import x25519
+    rs, seen = [_AGE["me"]], {str(_AGE["me"])}
+    try:
+        with open(f"{W}/keys/recipients.txt", encoding="utf-8") as f:
+            for l in f:
+                l = l.split("#", 1)[0].strip()
+                if l.startswith("age1") and l not in seen:
+                    try: rs.append(x25519.Recipient.from_str(l)); seen.add(l)
+                    except Exception: print(f"keys/recipients.txt の鍵を読めませんでした: {l[:16]}…", flush=True)
+    except FileNotFoundError:
+        pass
+    return rs
+
+def _encrypt(data):
+    return _AGE["pyrage"].encrypt(data, _recipients())
+
+def load_job(jid):
+    p = f"{W}/jobs/{jid}.json.age"
+    if os.path.exists(p):
+        with open(p, "rb") as f:
+            raw = _AGE["pyrage"].decrypt(f.read(), [_AGE["id"]])
+        job = json.loads(raw.decode("utf-8"))
+    else:
+        with open(f"{W}/jobs/{jid}.json", encoding="utf-8") as f:
+            job = json.load(f)
+    if not isinstance(job, dict):
+        raise ValueError("注文は JSON オブジェクトにしてください")
+    return job
+
+def is_special(job):
+    return job.get("mode") == "export"
+
+_FETCHED = []
+
+def prepare_job(job):
+    # img2img の元画像が GitHub に無ければ、Drive から取ってくる（ジョブのあとで消す）
+    rel = job.get("init")
+    if job.get("mode") == "img2img" and isinstance(rel, str) and re.fullmatch(r"results/[\w-]+/[\w.-]+\.(png|jpg|webp)", rel):
+        dst = os.path.join(W, rel)
+        if not os.path.exists(dst):
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            _rclone("copyto", CRYPT + rel, dst, timeout=600)
+            _FETCHED.append(dst)
+    return job
+
+def image_dir(jid, out):
+    d = f"{STAGE}/{jid}"
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    return d
+
+def _preview_tar(img_dir, meta):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        def add(name, data):
+            ti = tarfile.TarInfo(name); ti.size = len(data); ti.mtime = int(time.time())
+            tar.addfile(ti, io.BytesIO(data))
+        for fn in sorted(os.listdir(img_dir)):
+            path = os.path.join(img_dir, fn)
+            if fn == "grid.jpg":
+                with open(path, "rb") as f: add(fn, f.read())
+            elif fn.endswith((".png", ".jpg")):
+                cut = fn.endswith("_cut.png")
+                im = Image.open(path)
+                im.thumbnail((PREVIEW_CUT_SIDE if cut else PREVIEW_SIDE,) * 2)
+                b = io.BytesIO(); im.save(b, "WEBP", quality=82 if cut else 85)
+                add(os.path.splitext(fn)[0] + ".webp", b.getvalue())
+        add("meta_full.json", json.dumps(meta, ensure_ascii=False, indent=1).encode("utf-8"))
+    return buf.getvalue()
+
+PRIVATE_META = ("prompt_used", "negative_used", "removed_tags", "prompt", "negative", "init")
+
+def finish_job(jid, out, img_dir, meta, job):
+    full = dict(meta, job=job)
+    with open(f"{img_dir}/meta_full.json", "w", encoding="utf-8") as f:
+        json.dump(full, f, ensure_ascii=False, indent=1)
+    LINE(f"[job {jid}] Google Drive（暗号化）に保存中…")
+    _rclone("copy", img_dir, f"{CRYPT}results/{jid}", "--transfers", "4")
+    with open(f"{out}/preview.tar.age", "wb") as f:
+        f.write(_encrypt(_preview_tar(img_dir, full)))
+    shutil.rmtree(img_dir, ignore_errors=True)
+    pub = {k: v for k, v in meta.items() if k not in PRIVATE_META}
+    pub.update(storage=f"{CRYPT}results/{jid}", preview="preview.tar.age")
+    return pub
+
+def run_special(jid, job, out):
+    # {"mode": "export", "items": ["427/0_123.png", "427/0_123_cut.png", ...]}
+    # Drive の原寸ファイルを取り出し、age で暗号化した files.tar.age として返す
+    items = job.get("items")
+    if not isinstance(items, list) or not items or len(items) > 64:
+        raise ValueError("items には 1〜64 個のファイルを書いてください")
+    tmp = f"{STAGE}/{jid}"
+    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+    buf, names = io.BytesIO(), []
+    try:
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for it in items:
+                if not isinstance(it, str) or not re.fullmatch(r"[\w-]+/[\w.-]+\.(png|jpg|webp|json)", it):
+                    raise ValueError(f"取り出せない名前です: {str(it)[:60]}")
+                dst = os.path.join(tmp, it.replace("/", "__"))
+                _rclone("copyto", f"{CRYPT}results/{it}", dst, timeout=600)
+                tar.add(dst, arcname=it); names.append(it)
+        with open(f"{out}/files.tar.age", "wb") as f:
+            f.write(_encrypt(buf.getvalue()))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"mode": "export", "files": names, "images": [], "preview": "files.tar.age"}
+
+def cleanup_job(jid):
+    while _FETCHED:
+        try: os.remove(_FETCHED.pop())
+        except OSError: pass
+    shutil.rmtree(f"{STAGE}/{jid}", ignore_errors=True)
+
+setup_secure_storage()
+'''
+
 
 def _phase(name):
     return f'progress("{name}")'
@@ -1012,7 +1226,7 @@ def cli_parts():
             ("watchdog", CLI_WATCHDOG), ("token", _phase("GitHub に接続") + "\n" + CLI_TOKEN), ("git", C_GIT),
             ("install", _phase("ライブラリのインストール") + "\n" + CLI_INSTALL), ("gpu", _phase("GPU の確認") + "\n" + C_GPU),
             ("model", _phase("モデルの読み込み") + "\n" + C_MODEL), ("worker", _phase("待ち受け") + "\n" + C_WORKER),
-            ("main", CLI_MAIN)]
+            ("secure", _phase("保存先の準備") + "\n" + CLI_SECURE), ("main", CLI_MAIN)]
 
 
 def build_worker():

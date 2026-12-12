@@ -23,6 +23,7 @@ PIDF = f"{C}/nemu_worker.pid"
 RCF = f"{C}/nemu_worker.rc"
 TOKEN_IN = f"{C}/nemu_token"
 TOKEN_RUN = f"{C}/.nemu_token_run"
+SECRET_IN = {"NEMU_RCLONE_CONF": f"{C}/nemu_rclone.conf", "NEMU_AGE_KEY": f"{C}/nemu_age_key"}  # Drive（暗号化）の設定と age の秘密鍵。読んだらすぐ消す
 API_IN = f"{C}/nemu_api_auth"   # SDAI の入口の合言葉のハッシュ（「ユーザー名:パスワード」の SHA-256）。無ければ入口は開かない
 ATTACH = f"{C}/nemu_attach"   # run.sh が exec の直前に新しい値を書く。値が変わったら古い起動係は身を引く
 SILENT_KILL_SEC = float(os.environ.get("NEMU_SILENT_KILL_SEC", "900"))
@@ -81,7 +82,21 @@ def take_api_auth():
     return a if len(a) == 64 and all(c in "0123456789abcdef" for c in a) else ""
 
 
-def start(token, api_auth=""):
+def take_secrets():
+    """Drive の設定と age の秘密鍵を読み、元のファイルは必ず消す（ワーカーには環境変数で渡す）。"""
+    out = {}
+    for name, path in SECRET_IN.items():
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    out[name] = f.read()
+            finally:
+                try: os.remove(path)
+                except OSError: pass
+    return out
+
+
+def start(token, api_auth="", secrets=None):
     import subprocess
     if not os.path.isfile(WORKER):
         say("ワーカーのファイルが VM にありません。")
@@ -95,6 +110,9 @@ def start(token, api_auth=""):
     env = {k: v for k, v in os.environ.items() if k not in ("NEMU_GITHUB_TOKEN", "NEMU_LAB_TEST")}
     env.update(NEMU_TOKEN_FILE=TOKEN_RUN, PYTHONUNBUFFERED="1")
     env.pop("NEMU_API_AUTH", None)
+    for k in SECRET_IN:
+        env.pop(k, None)
+    env.update(secrets or {})
     if api_auth:
         env["NEMU_API_AUTH"] = api_auth
     log = open(LOG, "ab")
@@ -185,6 +203,7 @@ def follow(pid, offset, me):
 def main():
     token = take_token()
     api_auth = take_api_auth()
+    secrets = take_secrets()
     me = attach_id()
     pid = read_pid()
     if pid and alive(pid):
@@ -208,7 +227,7 @@ def main():
         if not token:
             say("GitHub トークンが VM に届いていません。")
             sys.exit(3)
-        pid, offset = start(token, api_auth)
+        pid, offset = start(token, api_auth, secrets)
         rc = follow(pid, offset, me)
     sys.exit(rc)
 
