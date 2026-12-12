@@ -140,15 +140,17 @@ def main():
             base = f"{im['index']}_{im['seed']}"
             n = im["index"] + 1
             st, star, reason, crit = image_status(review, n)
-            orig = None
+            orig = orig_cut = None
             for ext in (".png", ".jpg"):
                 if os.path.exists(os.path.join(orig_dir, base + ext)):
                     orig = f"{jid}/{base}{ext}"; break
+            if os.path.exists(os.path.join(orig_dir, base + "_cut.png")):
+                orig_cut = f"{jid}/{base}_cut.png"
             images.append({
                 "n": n, "seed": im["seed"],
                 "src": f"preview/{jid}/{base}.webp" if base + ".webp" in files else None,
                 "cut": f"preview/{jid}/{base}_cut.webp" if base + "_cut.webp" in files else None,
-                "orig": orig, "status": st, "star": star, "reason": reason, "crit": crit,
+                "orig": orig, "orig_cut": orig_cut, "status": st, "star": star, "reason": reason, "crit": crit,
             })
         jobs.append({
             "id": jid, "ok": True, "cat": category(prompt, jid),
@@ -221,7 +223,7 @@ details.crit dd{margin:0;color:var(--sub)}
 #modal.on{display:flex;justify-content:center;align-items:flex-start}
 .mbox{display:flex;flex-wrap:wrap;gap:16px;max-width:1200px;width:100%;padding:24px}
 .mimg{flex:1 1 480px;min-width:280px}
-.mimg img{width:100%;max-height:82vh;object-fit:contain;border-radius:8px;background:repeating-conic-gradient(#1c1a24 0 25%,#24212e 0 50%) 0 0/16px 16px}
+.mimg img{width:100%;max-height:80vh;object-fit:contain;border-radius:8px;background:repeating-conic-gradient(#1c1a24 0 25%,#24212e 0 50%) 0 0/16px 16px}
 .minfo{flex:1 1 320px;min-width:260px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .minfo h2{font-size:16px;margin:0 0 6px}
 .st{display:inline-block;border-radius:4px;padding:1px 8px;font-weight:700;color:#111}
@@ -294,22 +296,26 @@ function render(){flat=[];const out=[];const jobs=S.order==="asc"?DATA.jobs:[...
    <div class="pr" title="${esc(j.prompt)}">${esc(j.prompt)}</div><div class="grid">${cells}</div></div>`)}
  $("#list").innerHTML=out.join("")||'<div class="empty">条件に合う画像がありません</div>'}
 let cur=-1,mcut=false;
-function openM(i){cur=i;const [j,im]=flat[i];const src=(mcut&&im.cut)||im.src||im.cut;
+function openM(i){cur=i;const [j,im]=flat[i];
+ const useCut=mcut&&(im.cut||im.orig_cut);
+ const big=useCut?im.orig_cut:im.orig;
+ const src=big||(useCut?im.cut:(im.src||im.cut));
  const p=Object.entries(j.params).map(([k,v])=>`<b>${esc(k)}</b> ${esc(v)}`).join("　");
- $("#mbox").innerHTML=`<div class="mimg"><img src="${esc(src)}" alt=""></div><div class="minfo">
+ $("#mbox").innerHTML=`<div class="mimg"><img id="mi" src="${esc(src)}" alt=""><div class="kv" id="msz">${big?"原寸":"縮小版"}</div></div><div class="minfo">
   <h2>#${esc(j.id)} の ${im.n} 枚目 ${im.star?'<span style="color:var(--star)">★おすすめ</span>':""}</h2>
   <div><span class="st ${im.status}">${ST[im.status]}</span> ${esc(im.reason)}</div>
   ${im.crit&&im.crit.length?`<div class="kv"><b>決め手になった基準</b> ${ktags(im)}</div>`:(im.status==="adopt"?'<div class="kv"><b>判断基準</b> すべて満たす</div>':"")}
   ${j.job_reason?`<div class="kv"><b>このジョブについて</b> ${esc(j.job_reason)}</div>`:""}
   <div class="kv"><b>分類</b> ${esc(j.cat)}${j.label?"　<b>内容</b> "+esc(j.label):""}　<b>seed</b> ${esc(im.seed)}</div>
   <div class="mbtn"><button id="mprev">← 前</button><button id="mnext">次 →</button>
-   ${im.cut&&im.src?`<button id="mcut">${mcut?"元の画像":"切り抜き"}を見る</button>`:""}
-   ${im.orig?`<a href="${esc(im.orig)}" target="_blank">原寸を開く</a>`:`<span class="kv">原寸: run.sh pull ${esc(j.id)}</span>`}
+   ${(im.cut||im.orig_cut)&&(im.src||im.orig)?`<button id="mcut">${mcut?"元の画像":"切り抜き"}を見る</button>`:""}
+   ${big?`<a href="${esc(big)}" target="_blank">等倍で開く</a>`:`<span class="kv">原寸は「run.sh pull ${esc(j.id)}」のあと gallery を作り直すと表示</span>`}
    <button id="mclose">閉じる（Esc）</button></div>
   <div class="kv"><b>プロンプト</b></div><div class="code">${esc(j.prompt)}</div>
   <div class="kv"><b>ネガティブ</b></div><div class="code">${esc(j.negative)}</div>
   ${j.init?`<div class="kv"><b>元画像（img2img）</b> ${esc(j.init)}</div>`:""}
   <div class="kv">${p}</div></div>`;
+ const mi=$("#mi");const sz=()=>{$("#msz").textContent=`${big?"原寸":"縮小版"} ${mi.naturalWidth}×${mi.naturalHeight}`};mi.complete?sz():mi.onload=sz;
  $("#modal").classList.add("on");
  $("#mprev").onclick=()=>step(-1);$("#mnext").onclick=()=>step(1);$("#mclose").onclick=closeM;
  const mc=$("#mcut");if(mc)mc.onclick=()=>{mcut=!mcut;openM(cur)}}
